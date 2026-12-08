@@ -6,8 +6,8 @@ use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blitz_traits::{
     events::{
-        BlitzInputEvent, BlitzPointerEvent, DomEventData, MouseEventButton, MouseEventButtons,
-        PointerKind,
+        BlitzInputEvent, BlitzPointerEvent, BlitzSubmitEvent, DomEventData, MouseEventButton,
+        MouseEventButtons, PointerKind,
     },
     navigation::NavigationOptions,
 };
@@ -728,8 +728,13 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
                 local_name!("input") | local_name!("button")
                     if el.is_submit_button() || el.attr(local_name!("type")) == Some("submit") =>
                 {
-                    if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
-                        doc.submit_form(*form_owner, node_id);
+                    if let Some(form_owner) = doc.controls_to_form.get(&node_id).copied() {
+                        // Scripts see a cancelable `submit` event first; its default
+                        // action submits the form
+                        doc.queue_ua_event(
+                            form_owner,
+                            DomEventData::Submit(BlitzSubmitEvent { submitter: node_id }),
+                        );
                     }
                 }
                 #[cfg(feature = "file-input")]

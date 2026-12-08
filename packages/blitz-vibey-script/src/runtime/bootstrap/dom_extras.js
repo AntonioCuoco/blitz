@@ -613,6 +613,22 @@
             return new NodeIterator(root, whatToShow, filter);
         });
 
+        // --- Forms: `submit()` skips the `submit` event, `requestSubmit()` fires it ---
+        // (All elements share one prototype: only forms see these methods.)
+        const formSubmit = function submit() {
+            __blitz_submit_form(this, null);
+        };
+        const formRequestSubmit = function requestSubmit(submitter) {
+            const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: submitter ?? null });
+            if (this.dispatchEvent(event)) __blitz_submit_form(this, submitter ?? null);
+        };
+        for (const [name, fn] of [["submit", formSubmit], ["requestSubmit", formRequestSubmit]]) {
+            Object.defineProperty(elementProto, name, {
+                get() { return this.localName === "form" ? fn : undefined; },
+                configurable: true,
+            });
+        }
+
         // --- Window ---
         const define = (name, value) => {
             if (!(name in globalThis)) globalThis[name] = value;
@@ -622,7 +638,11 @@
         define("confirm", function confirm() { return false; });
         define("prompt", function prompt() { return null; });
         define("print", function print() {});
-        define("open", function open() { return null; });
+        // A single-window browser: `window.open(url)` navigates this window
+        define("open", function open(url) {
+            if (url !== undefined && url !== null && String(url) !== "") location.assign(url);
+            return null;
+        });
         define("close", function close() {});
         define("focus", function focus() {});
         define("blur", function blur() {});

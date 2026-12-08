@@ -13,7 +13,7 @@ use boa_runtime::console::{ConsoleState, Logger};
 use url::Url;
 
 use crate::fetch::ScriptFetcher;
-use crate::state::{DomCtx, ReadyState};
+use crate::state::{ConsoleLevel, DomCtx, ReadyState};
 use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
 use events::report_js_error;
 use modules::BlitzModuleLoader;
@@ -28,27 +28,41 @@ pub(crate) mod rendering;
 mod timers;
 mod window;
 
-/// Console logger which routes all console output to the `log` crate at
-/// `debug` level (target `js_console`), keeping stdout/stderr clean.
+/// Console logger which records console output for the embedder (see
+/// [`ScriptDocument::take_console_messages`](crate::ScriptDocument::take_console_messages)),
+/// keeping stdout/stderr clean. Messages are also logged via the `log` crate at
+/// `debug` level (target `js_console`).
 #[derive(Debug, Trace, Finalize)]
-struct LogCrateLogger;
+struct EmbedderLogger;
 
-impl Logger for LogCrateLogger {
-    fn log(&self, msg: String, _state: &ConsoleState, _context: &mut Context) -> JsResult<()> {
+impl EmbedderLogger {
+    fn record(level: ConsoleLevel, msg: String, context: &mut Context) {
         log::debug!(target: "js_console", "{msg}");
+        if let Ok(ctx) = crate::dom::dom_ctx(context) {
+            ctx.state.borrow_mut().record_console(level, msg);
+        }
+    }
+}
+
+impl Logger for EmbedderLogger {
+    fn log(&self, msg: String, _state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        Self::record(ConsoleLevel::Log, msg, context);
         Ok(())
     }
 
-    fn info(&self, msg: String, state: &ConsoleState, context: &mut Context) -> JsResult<()> {
-        self.log(msg, state, context)
+    fn info(&self, msg: String, _state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        Self::record(ConsoleLevel::Info, msg, context);
+        Ok(())
     }
 
-    fn warn(&self, msg: String, state: &ConsoleState, context: &mut Context) -> JsResult<()> {
-        self.log(msg, state, context)
+    fn warn(&self, msg: String, _state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        Self::record(ConsoleLevel::Warn, msg, context);
+        Ok(())
     }
 
-    fn error(&self, msg: String, state: &ConsoleState, context: &mut Context) -> JsResult<()> {
-        self.log(msg, state, context)
+    fn error(&self, msg: String, _state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        Self::record(ConsoleLevel::Error, msg, context);
+        Ok(())
     }
 }
 
@@ -84,7 +98,7 @@ impl ScriptRuntime {
             .expect("failed to build JS context");
         context.insert_data(ctx.clone());
 
-        Console::register_with_logger(LogCrateLogger, &mut context)
+        Console::register_with_logger(EmbedderLogger, &mut context)
             .expect("failed to register console");
 
         // Register boa_runtime's web-API extensions: atob/btoa, TextEncoder/
@@ -131,6 +145,21 @@ impl ScriptRuntime {
     pub fn eval(&mut self, code: &str, description: &str) {
         self.eval_internal(code, description);
         self.run_jobs(description);
+    }
+
+    /// Evaluate code and return its completion value formatted for display (or
+    /// the thrown error), then drain the microtask queue. Errors are returned,
+    /// not recorded as uncaught.
+    pub fn eval_value(&mut self, code: &str) -> Result<String, String> {
+        let result = match self.context.eval(Source::from_bytes(code)) {
+            Ok(value) => Ok(value.display().to_string()),
+            Err(error) => Err(match error.try_native(&mut self.context) {
+                Ok(native) => native.to_string(),
+                Err(_) => error.to_string(),
+            }),
+        };
+        self.run_jobs("<console>");
+        result
     }
 
     fn eval_internal(&mut self, code: &str, description: &str) {

@@ -1,8 +1,10 @@
-use crate::{BaseDocument, node::GeneratedTextInputEvent, util::ACTION_MOD};
+use crate::{
+    BaseDocument, node::GeneratedTextInputEvent, traversal::TreeTraverser, util::ACTION_MOD,
+};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::{
     SmolStr,
-    events::{BlitzInputEvent, BlitzKeyEvent, DomEventData},
+    events::{BlitzInputEvent, BlitzKeyEvent, BlitzSubmitEvent, DomEventData},
 };
 use keyboard_types::{Key, Modifiers, NamedKey};
 use markup5ever::local_name;
@@ -112,47 +114,80 @@ impl BaseDocument {
                 self.shell_provider.request_redraw();
             }
             GeneratedTextInputEvent::Submit => {
-                // TODO: Generate submit event that can be handled by script
                 implicit_form_submission(self, node_id);
             }
         }
     }
 }
 
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission
-fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
-    let Some(form_owner_id) = doc.controls_to_form.get(&text_target) else {
+/// Implicit submission (pressing Enter in a text field):
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#implicit-submission>
+///
+/// If the form has a default button (its first submit button in tree order) the
+/// Enter key activates it, as a click would. Otherwise the form is submitted only
+/// if it has no more than one
+/// [field that blocks implicit submission](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission).
+/// Either way scripts see a cancelable `submit` event first.
+fn implicit_form_submission(doc: &mut BaseDocument, text_target: NodeId) {
+    let Some(&form_owner_id) = doc.controls_to_form.get(&text_target) else {
         return;
     };
-    if doc
-        .controls_to_form
-        .iter()
-        .filter(|(_control_id, form_id)| *form_id == form_owner_id)
-        .filter_map(|(control_id, _)| doc.nodes[*control_id].element_data())
-        .filter(|element_data| {
-            element_data.attr(local_name!("type")).is_some_and(|t| {
-                matches!(
-                    t,
-                    "text"
-                        | "search"
-                        | "email"
-                        | "url"
-                        | "tel"
-                        | "password"
-                        | "date"
-                        | "month"
-                        | "week"
-                        | "time"
-                        | "datetime-local"
-                        | "number"
-                )
-            })
-        })
-        .count()
-        > 1
-    {
-        return;
-    }
 
-    doc.submit_form(*form_owner_id, *form_owner_id);
+    let default_button = TreeTraverser::new(doc).find(|id| {
+        doc.controls_to_form.get(id) == Some(&form_owner_id)
+            && doc.nodes[*id].element_data().is_some_and(|el| {
+                el.is_submit_button()
+                    || (el.name.local == local_name!("input")
+                        && matches!(el.attr(local_name!("type")), Some("submit" | "image")))
+            })
+    });
+
+    let submitter = match default_button {
+        Some(button) => {
+            // A disabled default button blocks implicit submission
+            let disabled = doc.nodes[button]
+                .element_data()
+                .is_some_and(|el| el.attr(local_name!("disabled")).is_some());
+            if disabled {
+                return;
+            }
+            button
+        }
+        None => {
+            let blocking_fields = doc
+                .controls_to_form
+                .iter()
+                .filter(|(_control_id, form_id)| **form_id == form_owner_id)
+                .filter_map(|(control_id, _)| doc.nodes[*control_id].element_data())
+                .filter(|element_data| {
+                    element_data.attr(local_name!("type")).is_some_and(|t| {
+                        matches!(
+                            t,
+                            "text"
+                                | "search"
+                                | "email"
+                                | "url"
+                                | "tel"
+                                | "password"
+                                | "date"
+                                | "month"
+                                | "week"
+                                | "time"
+                                | "datetime-local"
+                                | "number"
+                        )
+                    })
+                })
+                .count();
+            if blocking_fields > 1 {
+                return;
+            }
+            form_owner_id
+        }
+    };
+
+    doc.queue_ua_event(
+        form_owner_id,
+        DomEventData::Submit(BlitzSubmitEvent { submitter }),
+    );
 }

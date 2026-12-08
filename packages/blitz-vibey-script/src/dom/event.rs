@@ -291,6 +291,22 @@ pub(crate) fn create_event_for_dom_event(
             define_value(&event, "inputType", js_str("insertText"), context);
         }
 
+        DomEventData::Submit(submit) => {
+            // For implicit submission without a submit button the submitter is
+            // the form itself, which `SubmitEvent.submitter` reports as `null`
+            let is_form = ctx
+                .doc
+                .borrow()
+                .get_node(submit.submitter)
+                .is_some_and(|node| {
+                    node.data
+                        .is_element_with_tag_name(&blitz_dom::local_name!("form"))
+                });
+            let submitter = (!is_form).then_some(submit.submitter);
+            let submitter = super::node_or_null(ctx, submitter, context);
+            define_value(&event, "submitter", submitter, context);
+        }
+
         _ => {}
     }
 

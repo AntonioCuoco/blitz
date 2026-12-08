@@ -149,6 +149,10 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         super::mutations::enable_delivery,
     );
 
+    // Navigation (`location.assign`, `window.open`...) and `form.submit()`
+    register_global_fn(context, "__blitz_navigate", 1, window::navigate);
+    register_global_fn(context, "__blitz_submit_form", 2, window::submit_form);
+
     // Embedder message channel (see `ScriptDocument::take_messages`)
     register_global_fn(context, "__blitz_send_message", 1, window::send_message);
 

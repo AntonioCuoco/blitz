@@ -1,13 +1,14 @@
 //! Window location, named elements, viewport, scrolling, and embedder messages.
 
 use blitz_dom::NodeId;
+use blitz_traits::navigation::NavigationOptions;
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
 use url::Url;
 
 use super::ScriptRuntime;
-use crate::dom::{dom_ctx, node_wrapper};
+use crate::dom::{dom_ctx, node_id_of_value, node_wrapper, to_rust_string};
 
 impl ScriptRuntime {
     /// HTML named element access: expose elements with an `id` attribute as
@@ -248,4 +249,39 @@ pub(super) fn performance_now(
 pub(super) fn time_origin(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     Ok(JsValue::from(ctx.state.borrow().time_origin.unix_millis))
+}
+
+/// `__blitz_navigate(url)`: ask the embedder to navigate the window to `url`
+/// (an absolute URL), backing `location.assign`, `location.href = ...`,
+/// `location.reload()` and `window.open`. The request goes to the document's
+/// [`NavigationProvider`](blitz_traits::navigation::NavigationProvider), like a
+/// link click: the current document keeps running until the embedder replaces it.
+pub(super) fn navigate(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let href = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    let url = Url::parse(&href).map_err(|error| {
+        JsNativeError::syntax().with_message(format!("invalid URL {href:?}: {error}"))
+    })?;
+    let doc = ctx.doc.borrow();
+    doc.navigation_provider
+        .navigate_to(NavigationOptions::new(url, None, doc.id()));
+    Ok(JsValue::undefined())
+}
+
+/// `__blitz_submit_form(form, submitter)`: submit a form without firing a
+/// `submit` event (`HTMLFormElement.submit()`; `requestSubmit()` fires the
+/// event first). `submitter` may be `null`.
+pub(super) fn submit_form(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let form = args
+        .first()
+        .and_then(node_id_of_value)
+        .ok_or_else(|| JsNativeError::typ().with_message("submit: not a form"))?;
+    let submitter = args.get(1).and_then(node_id_of_value).unwrap_or(form);
+    ctx.doc.borrow().submit_form(form, submitter);
+    Ok(JsValue::undefined())
 }

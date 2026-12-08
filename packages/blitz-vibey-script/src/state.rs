@@ -124,6 +124,9 @@ pub(crate) struct RuntimeState {
     /// listeners, timer callbacks and promise jobs). Drained with
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).
     pub uncaught_errors: Vec<String>,
+    /// `console.log`/`info`/`warn`/`error` output. Drained with
+    /// [`ScriptDocument::take_console_messages`](crate::ScriptDocument::take_console_messages).
+    pub console_messages: Vec<ConsoleMessage>,
     /// Set while a window `error` event is being dispatched for an uncaught
     /// exception, so that exceptions thrown by `error` handlers themselves are
     /// only recorded and not re-dispatched
@@ -132,6 +135,26 @@ pub(crate) struct RuntimeState {
     pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
+}
+
+/// Maximum number of console messages kept between drains (the oldest are dropped)
+const MAX_CONSOLE_MESSAGES: usize = 1000;
+
+/// The severity of a [`ConsoleMessage`]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    /// `console.log` and `console.debug`
+    Log,
+    Info,
+    Warn,
+    Error,
+}
+
+/// A message written by the page's JavaScript to the console
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleMessage {
+    pub level: ConsoleLevel,
+    pub text: String,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
@@ -152,6 +175,14 @@ impl RuntimeState {
                 .push("(further errors suppressed)".to_string()),
             Ordering::Greater => {}
         }
+    }
+
+    /// Record a console message for the embedder (see [`ConsoleMessage`])
+    pub fn record_console(&mut self, level: ConsoleLevel, text: String) {
+        if self.console_messages.len() >= MAX_CONSOLE_MESSAGES {
+            self.console_messages.remove(0);
+        }
+        self.console_messages.push(ConsoleMessage { level, text });
     }
 
     pub fn protos(&self) -> &DomProtos {

@@ -114,6 +114,7 @@
         });
         defineEventClass("PopStateEvent", Event, { state: null });
         defineEventClass("HashChangeEvent", Event, { oldURL: "", newURL: "" });
+        defineEventClass("SubmitEvent", Event, { submitter: null });
         defineEventClass("MessageEvent", Event, {
             data: null, origin: "", lastEventId: "", source: null, ports: [],
         });

@@ -189,6 +189,7 @@ pub enum DomEventKind {
     KeyDown,
     KeyUp,
     Input,
+    Submit,
     Ime,
 
     Focus,
@@ -249,6 +250,7 @@ impl FromStr for DomEventKind {
             "keydown" => Ok(Self::KeyDown),
             "keyup" => Ok(Self::KeyUp),
             "input" => Ok(Self::Input),
+            "submit" => Ok(Self::Submit),
             "composition" => Ok(Self::Ime),
 
             "focus" => Ok(Self::Focus),
@@ -306,6 +308,9 @@ pub enum DomEventData {
     KeyDown(BlitzKeyEvent),
     KeyUp(BlitzKeyEvent),
     Input(BlitzInputEvent),
+    /// A form is about to be submitted: the target is the form. If the event is not
+    /// cancelled, its default action submits the form.
+    Submit(BlitzSubmitEvent),
     Ime(BlitzImeEvent),
 
     Focus(BlitzFocusEvent),
@@ -370,6 +375,7 @@ impl DomEventData {
             Self::KeyDown { .. } => "keydown",
             Self::KeyUp { .. } => "keyup",
             Self::Input { .. } => "input",
+            Self::Submit { .. } => "submit",
             Self::Ime { .. } => "composition",
 
             Self::Focus { .. } => "focus",
@@ -425,6 +431,7 @@ impl DomEventData {
             Self::KeyDown { .. } => DomEventKind::KeyDown,
             Self::KeyUp { .. } => DomEventKind::KeyUp,
             Self::Input { .. } => DomEventKind::Input,
+            Self::Submit { .. } => DomEventKind::Submit,
             Self::Ime { .. } => DomEventKind::Ime,
 
             Self::Focus { .. } => DomEventKind::Focus,
@@ -481,6 +488,7 @@ impl DomEventData {
             Self::KeyPress { .. } => true,
             Self::Ime { .. } => true,
             Self::Input { .. } => false,
+            Self::Submit { .. } => true,
 
             Self::Focus { .. } => false,
             Self::Blur { .. } => false,
@@ -536,6 +544,7 @@ impl DomEventData {
             Self::KeyPress { .. } => true,
             Self::Ime { .. } => true,
             Self::Input { .. } => true,
+            Self::Submit { .. } => true,
 
             Self::Focus { .. } => false,
             Self::Blur { .. } => false,
@@ -1033,6 +1042,13 @@ pub struct BlitzKeyEvent {
 #[derive(Clone, Debug)]
 pub struct BlitzInputEvent {
     pub value: String,
+}
+
+/// The data of a `submit` event: the element that submitted the form (the form
+/// itself for implicit submission, e.g. pressing Enter in a text field)
+#[derive(Clone, Debug)]
+pub struct BlitzSubmitEvent {
+    pub submitter: NodeId,
 }
 
 #[derive(Clone, Debug)]

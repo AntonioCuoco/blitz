@@ -15,6 +15,7 @@ use web_time::Instant;
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
 use crate::runtime::ScriptRuntime;
+use crate::state::ConsoleMessage;
 
 /// A `<script>` element found in the document
 struct PendingScript {
@@ -264,6 +265,23 @@ impl ScriptDocument {
     /// `tracing::error!`.
     pub fn take_js_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.runtime.ctx.state.borrow_mut().uncaught_errors)
+    }
+
+    /// Drain the messages the page's JavaScript wrote to the console
+    /// (`console.log`, `console.warn`...). At most 1000 are kept between drains.
+    pub fn take_console_messages(&mut self) -> Vec<ConsoleMessage> {
+        std::mem::take(&mut self.runtime.ctx.state.borrow_mut().console_messages)
+    }
+
+    /// Evaluate code typed in a console: returns the completion value
+    /// formatted for display, or the error it threw (which is not recorded as
+    /// an uncaught error).
+    pub fn eval_value(&mut self, code: &str) -> Result<String, String> {
+        self.runtime.sync_named_element_globals();
+        let result = self.runtime.eval_value(code);
+        self.request_redraw();
+        self.arm_timer_thread();
+        result
     }
 
     /// Record an error for collection via [`take_js_errors`](Self::take_js_errors)
