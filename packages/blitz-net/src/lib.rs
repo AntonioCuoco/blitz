@@ -228,6 +228,86 @@ impl Provider {
         })
     }
 
+    /// Fetch `request` for a script (`fetch()`, `XMLHttpRequest`): unlike
+    /// [`fetch_async`](Self::fetch_async), the response is returned whatever its
+    /// status (an HTTP error status is a response, not an error), together with
+    /// its status text and headers. `data:` and `file:` URLs give a `200`
+    /// response (with the `Content-Type` of a `data:` URL).
+    pub async fn fetch_response(&self, request: Request) -> Result<NetResponse, ProviderError> {
+        let client = self.client.clone();
+        let per_host_limits = self.per_host_limits.clone();
+        match request.url.scheme() {
+            "data" | "file" => {
+                let content_type = (request.url.scheme() == "data")
+                    .then(|| DataUrl::process(request.url.as_str()).ok())
+                    .flatten()
+                    .map(|data_url| data_url.mime_type().to_string());
+                let (url, body) = Self::fetch_inner(client, request, per_host_limits).await?;
+                Ok(NetResponse {
+                    url,
+                    status: 200,
+                    status_text: "OK".to_string(),
+                    headers: content_type
+                        .map(|t| vec![("content-type".to_string(), t)])
+                        .unwrap_or_default(),
+                    body,
+                })
+            }
+            _ => {
+                let host_key = request
+                    .url
+                    .host_str()
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                let semaphore = {
+                    let mut map = per_host_limits.lock().unwrap();
+                    map.entry(host_key)
+                        .or_insert_with(|| Arc::new(Semaphore::new(PER_HOST_MAX_CONCURRENT)))
+                        .clone()
+                };
+                let _permit = semaphore
+                    .acquire()
+                    .await
+                    .expect("per-host semaphore was closed");
+
+                let has_user_agent = request.headers.contains_key("user-agent");
+                let mut req = client
+                    .request(request.method, request.url)
+                    .headers(request.headers);
+                if !has_user_agent {
+                    req = req.header("User-Agent", USER_AGENT);
+                }
+                if let Some(content_type) = request.content_type.as_ref() {
+                    req = req.header("Content-Type", content_type);
+                }
+                let req = req
+                    .apply_body(request.body, request.content_type.as_deref())
+                    .await;
+                let response = req.send().await?;
+                let status = response.status();
+                let url = response.url().to_string();
+                let headers = response
+                    .headers()
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            name.as_str().to_string(),
+                            String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                        )
+                    })
+                    .collect();
+                let body = response.bytes().await?;
+                Ok(NetResponse {
+                    url,
+                    status: status.as_u16(),
+                    status_text: status.canonical_reason().unwrap_or("").to_string(),
+                    headers,
+                    body,
+                })
+            }
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn fetch_with_callback(
         &self,
@@ -355,6 +435,18 @@ where
             Poll::Pending => Poll::Pending,
         }
     }
+}
+
+/// A response returned by [`Provider::fetch_response`]
+#[derive(Debug, Clone)]
+pub struct NetResponse {
+    /// The final URL, after redirects
+    pub url: String,
+    pub status: u16,
+    pub status_text: String,
+    /// The headers, with lowercase names, in the order the server sent them
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
 }
 
 #[derive(Debug)]

@@ -14,6 +14,7 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
+use crate::network::ScriptNetwork;
 use crate::runtime::ScriptRuntime;
 use crate::state::ConsoleMessage;
 
@@ -84,6 +85,9 @@ impl ScriptDocument {
         let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
             Rc::new(RefCell::new(Box::new(DefaultScriptFetcher)));
         let runtime = ScriptRuntime::new(Rc::clone(&inner), base_url.as_ref(), Rc::clone(&fetcher));
+        // Network responses wake the event loop like timers do
+        let waker = Arc::new(Mutex::new(None));
+        runtime.ctx.state.borrow_mut().net_waker = Arc::clone(&waker);
         // Record the document's mutations for `MutationObserver` and `<link>`
         // load events
         crate::runtime::mutations::install(
@@ -97,7 +101,7 @@ impl ScriptDocument {
             base_url,
             fetcher,
             scripts_executed: false,
-            waker: Arc::new(Mutex::new(None)),
+            waker,
             timer_thread: None,
             timer_thread_enabled: true,
         }
@@ -146,6 +150,26 @@ impl ScriptDocument {
     pub fn with_fetcher(self, fetcher: impl ScriptFetcher) -> Self {
         *self.fetcher.borrow_mut() = Box::new(fetcher);
         self
+    }
+
+    /// Provide the network used by `fetch()` and `XMLHttpRequest` for
+    /// asynchronous requests of any method. Without one, both only support
+    /// GET (and HEAD) requests, made synchronously through the
+    /// [`ScriptFetcher`]. Synchronous `XMLHttpRequest`s always go through the
+    /// fetcher.
+    ///
+    /// Responses are delivered to JavaScript by [`poll`](Document::poll); the
+    /// `Waker` passed to `poll` is woken when one arrives.
+    pub fn with_network(self, network: impl ScriptNetwork) -> Self {
+        self.runtime.ctx.state.borrow_mut().network = Some(Rc::new(network));
+        self
+    }
+
+    /// The number of `fetch()`/`XMLHttpRequest` requests waiting for the
+    /// network. Embedders which drive the document manually should keep
+    /// polling while this is non-zero.
+    pub fn network_requests_in_flight(&self) -> usize {
+        self.runtime.network_requests_in_flight()
     }
 
     /// Execute the document's `<script>` elements in document order, then fire
@@ -477,6 +501,7 @@ impl Document for ScriptDocument {
             ran = true;
         }
 
+        ran |= self.runtime.deliver_network_responses();
         ran |= self.runtime.run_due_timers();
         ran |= self.runtime.fire_link_loads();
 

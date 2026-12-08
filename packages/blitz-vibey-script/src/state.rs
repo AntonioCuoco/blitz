@@ -2,7 +2,7 @@
 //! JavaScript side (native functions registered with the Boa `Context`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use blitz_dom::{BaseDocument, NodeId};
@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::clock::ScriptClock;
 use crate::fetch::ScriptFetcher;
+use crate::network::{NetInbox, ScriptNetwork, SharedWaker};
 use crate::timers::TimerQueue;
 
 /// Prototype objects for the DOM wrapper classes
@@ -135,6 +136,16 @@ pub(crate) struct RuntimeState {
     pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
+    /// The embedder's network for asynchronous `fetch()` and `XMLHttpRequest`
+    pub network: Option<Rc<dyn ScriptNetwork>>,
+    /// Responses answered by the network, waiting to be delivered to JavaScript
+    pub net_inbox: NetInbox,
+    /// Woken when a response arrives (shared with the document)
+    pub net_waker: SharedWaker,
+    /// Requests started and neither answered nor aborted
+    pub net_in_flight: HashSet<u64>,
+    /// The id of the last request started
+    pub last_net_id: u64,
 }
 
 /// Maximum number of console messages kept between drains (the oldest are dropped)

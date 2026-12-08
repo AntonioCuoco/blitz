@@ -723,7 +723,7 @@
     }
 
     // `Blob`, `File`, `FileReader`, `FormData` and `Request`, kept in memory.
-    // Blob contents are bytes; network requests still only support GET.
+    // Blob contents are bytes. `network.js` replaces `Request`.
     {
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
@@ -940,4 +940,9 @@
         globalThis.FileReader ??= FileReader;
         globalThis.FormData ??= FormData;
         globalThis.Request ??= Request;
+        // For `network.js`, which removes it
+        Object.defineProperty(globalThis, "__blitz_blob_bytes", {
+            value: (blob) => blobBytes.get(blob),
+            configurable: true,
+        });
     }

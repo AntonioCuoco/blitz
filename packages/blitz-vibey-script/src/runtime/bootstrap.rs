@@ -5,7 +5,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
 use url::Url;
 
-use super::{css, events, fetch, rendering, timers, window};
+use super::{css, events, fetch, network, rendering, timers, window};
 use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
@@ -41,6 +41,15 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "
 ",
     include_str!("bootstrap/dom_extras.js"),
+    "
+",
+    include_str!("bootstrap/network.js"),
+    "
+",
+    include_str!("bootstrap/custom_elements.js"),
+    "
+",
+    include_str!("bootstrap/intl.js"),
     "})();\n",
 );
 
@@ -158,6 +167,9 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
 
     // Synchronous resource fetch backing the bootstrap's `fetch()`
     register_global_fn(context, "__blitz_fetch_sync", 1, fetch::fetch_sync);
+    register_global_fn(context, "__blitz_net_available", 0, network::net_available);
+    register_global_fn(context, "__blitz_net_start", 4, network::net_start);
+    register_global_fn(context, "__blitz_net_abort", 1, network::net_abort);
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(
