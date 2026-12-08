@@ -5,7 +5,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
 use url::Url;
 
-use super::{css, events, fetch, timers, window};
+use super::{css, events, fetch, rendering, timers, window};
 use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
@@ -38,6 +38,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/node_constants.js"),
     "\n",
     include_str!("bootstrap/web_apis.js"),
+    "
+",
+    include_str!("bootstrap/dom_extras.js"),
     "})();\n",
 );
 
@@ -127,6 +130,16 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         window::performance_now,
     );
     register_global_fn(context, "__blitz_time_origin", 0, window::time_origin);
+
+    // `matchMedia`, layout observers and `crypto` (see the bootstrap)
+    register_global_fn(context, "__blitz_match_media", 1, rendering::match_media);
+    register_global_fn(
+        context,
+        "__blitz_observe_layout",
+        0,
+        rendering::observe_layout,
+    );
+    register_global_fn(context, "__blitz_random_bytes", 1, rendering::random_bytes);
 
     // `MutationObserver` (see the bootstrap): opt in to mutation delivery
     register_global_fn(

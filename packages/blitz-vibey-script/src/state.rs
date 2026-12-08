@@ -109,6 +109,9 @@ pub(crate) struct RuntimeState {
     /// Whether a `MutationObserver` has ever observed a node, so that mutation
     /// records need to be delivered to JavaScript
     pub deliver_mutations: bool,
+    /// What script can observe of rendering: media queries and layout
+    /// observers (see [`crate::runtime::rendering`])
+    pub rendering: crate::runtime::rendering::RenderingState,
     /// `<link>` elements inserted by script, whose `load` event is still due
     pub pending_link_loads: Vec<NodeId>,
     /// Messages sent from JavaScript to the embedder via the

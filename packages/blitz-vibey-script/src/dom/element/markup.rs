@@ -61,7 +61,7 @@ pub(super) fn get_inner_html(
     if let Some(node) = doc.get_node(node_id) {
         for child_id in &node.children {
             if let Some(child) = doc.get_node(*child_id) {
-                child.write_outer_html(&mut html);
+                child.write_html_fragment(&mut html);
             }
         }
     }
@@ -121,9 +121,9 @@ pub(super) fn get_outer_html(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let doc = ctx.doc.borrow();
-    let html = doc
-        .get_node(node_id)
-        .map(|node| node.outer_html())
-        .unwrap_or_default();
+    let mut html = String::new();
+    if let Some(node) = doc.get_node(node_id) {
+        node.write_html_fragment(&mut html);
+    }
     Ok(js_str(&html))
 }

@@ -70,20 +70,61 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
     let node_id = this_node_id(this)?;
     let value = {
         let doc = ctx.doc.borrow();
-        doc.get_node(node_id)
-            .and_then(|node| node.element_data())
-            .map(|element| match element.text_input_data() {
-                Some(input_data) => input_data.editor.raw_text().to_string(),
-                None => element
-                    .attrs()
-                    .iter()
-                    .find(|attr| &*attr.name.local == "value")
-                    .map(|attr| attr.value.clone())
-                    .unwrap_or_default(),
-            })
-            .unwrap_or_default()
+        default_value(&doc, node_id)
     };
     Ok(js_str(&value))
+}
+
+/// The `value` of a form control. Text controls get an editor at their first
+/// layout; until then (and for other controls) the value comes from the
+/// markup, with the defaults of the HTML spec.
+fn default_value(doc: &blitz_dom::BaseDocument, node_id: blitz_dom::NodeId) -> String {
+    let Some(node) = doc.get_node(node_id) else {
+        return String::new();
+    };
+    let Some(element) = node.element_data() else {
+        return String::new();
+    };
+    if let Some(input_data) = element.text_input_data() {
+        return input_data.editor.raw_text().to_string();
+    }
+    let attr = element.attr(blitz_dom::local_name!("value"));
+    match element.name.local.as_ref() {
+        "textarea" => node.text_content(),
+        // An option without a value uses its text, with whitespace collapsed
+        "option" => attr.map(str::to_string).unwrap_or_else(|| {
+            node.text_content()
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
+        "input"
+            if matches!(
+                element.attr(blitz_dom::local_name!("type")),
+                Some(t) if t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
+            ) =>
+        {
+            attr.unwrap_or("on").to_string()
+        }
+        // A select's value is that of its first selected option (or its first option)
+        "select" => {
+            let options = crate::dom::collect_matching_descendants(doc, node_id, |el| {
+                el.name.local == blitz_dom::local_name!("option")
+            });
+            let selected = options
+                .iter()
+                .find(|&&id| {
+                    doc.get_node(id)
+                        .and_then(|n| n.element_data())
+                        .is_some_and(|el| el.attr(blitz_dom::local_name!("selected")).is_some())
+                })
+                .or(options.first());
+            selected
+                .map(|&id| default_value(doc, id))
+                .unwrap_or_default()
+        }
+        _ => attr.unwrap_or_default().to_string(),
+    }
 }
 
 pub(super) fn set_value(

@@ -127,6 +127,8 @@ impl ScriptRuntime {
         if records.is_empty() {
             return false;
         }
+        // Layout observers' targets may have moved or resized
+        self.ctx.state.borrow_mut().rendering.layout_dirty = true;
         queue_link_loads(&self.ctx, &records);
         if !self.ctx.state.borrow().deliver_mutations {
             return false;

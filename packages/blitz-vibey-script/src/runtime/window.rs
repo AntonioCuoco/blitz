@@ -63,11 +63,17 @@ impl ScriptRuntime {
 }
 
 pub(super) fn build_location(base_url: Option<&Url>, context: &mut Context) -> JsValue {
-    let (href, protocol, host, pathname, search, hash, origin) = match base_url {
+    let (href, protocol, host, hostname, port, pathname, search, hash, origin) = match base_url {
         Some(url) => (
             url.to_string(),
             format!("{}:", url.scheme()),
+            // `host` includes a non-default port, `hostname` never does
+            match url.port() {
+                Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
+                None => url.host_str().unwrap_or_default().to_string(),
+            },
             url.host_str().unwrap_or_default().to_string(),
+            url.port().map(|port| port.to_string()).unwrap_or_default(),
             url.path().to_string(),
             url.query().map(|q| format!("?{q}")).unwrap_or_default(),
             url.fragment().map(|f| format!("#{f}")).unwrap_or_default(),
@@ -76,6 +82,8 @@ pub(super) fn build_location(base_url: Option<&Url>, context: &mut Context) -> J
         None => (
             "about:blank".to_string(),
             "about:".to_string(),
+            String::new(),
+            String::new(),
             String::new(),
             "blank".to_string(),
             String::new(),
@@ -90,16 +98,13 @@ pub(super) fn build_location(base_url: Option<&Url>, context: &mut Context) -> J
             JsString::from(protocol),
             Attribute::all(),
         )
-        .property(
-            js_string!("host"),
-            JsString::from(host.clone()),
-            Attribute::all(),
-        )
+        .property(js_string!("host"), JsString::from(host), Attribute::all())
         .property(
             js_string!("hostname"),
-            JsString::from(host),
+            JsString::from(hostname),
             Attribute::all(),
         )
+        .property(js_string!("port"), JsString::from(port), Attribute::all())
         .property(
             js_string!("pathname"),
             JsString::from(pathname),

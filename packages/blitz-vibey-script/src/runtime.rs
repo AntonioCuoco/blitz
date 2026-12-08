@@ -24,6 +24,7 @@ mod events;
 mod fetch;
 mod modules;
 pub(crate) mod mutations;
+pub(crate) mod rendering;
 mod timers;
 mod window;
 

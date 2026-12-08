@@ -9,10 +9,10 @@ use crate::dom::dom_ctx;
 
 impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
-    /// (or now, if `<link>` `load` events are waiting to be fired)
+    /// (or now, if `<link>` `load` events or a rendering update are due)
     pub fn next_timer_deadline(&self) -> Option<Instant> {
         let state = self.ctx.state.borrow();
-        if !state.pending_link_loads.is_empty() {
+        if !state.pending_link_loads.is_empty() || state.rendering.update_due() {
             return Some(state.clock.now());
         }
         state.timers.next_deadline()

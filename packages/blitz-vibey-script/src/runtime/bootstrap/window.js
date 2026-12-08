@@ -10,6 +10,8 @@
                 location.protocol = resolved.protocol;
                 location.host = resolved.host;
                 location.hostname = resolved.hostname;
+                location.port = resolved.port;
+                location.origin = resolved.origin;
                 location.pathname = resolved.pathname;
                 location.search = resolved.search;
                 location.hash = resolved.hash;

@@ -313,6 +313,41 @@ impl BaseDocument {
         condition.eval(&mut context)
     }
 
+    /// Evaluate a media query list (as passed to `window.matchMedia()`) against
+    /// the document's current device: viewport size, color scheme, media type
+    /// etc. Returns whether it matches, and its serialization (an unparseable
+    /// query serializes as `not all`).
+    pub fn evaluate_media_query(&mut self, query: &str) -> (bool, String) {
+        use style::media_queries::MediaList;
+        use style::stylesheets::CustomMediaEvaluator;
+
+        let list = {
+            let url_data = self.url.url_extra_data();
+            let mut context = ParserContext::new(
+                Origin::Author,
+                &url_data,
+                Some(CssRuleType::Media),
+                ParsingMode::DEFAULT,
+                QuirksMode::NoQuirks,
+                Default::default(),
+                None,
+                None,
+                Default::default(),
+            );
+            let mut parser = Parser::new(query);
+            MediaList::parse(&mut context, &mut parser)
+        };
+        let mut serialized = String::new();
+        let _ = list.to_css(&mut style_traits::CssWriter::new(&mut serialized));
+        let device = self.stylist_device();
+        let matches = list.evaluate(
+            device,
+            QuirksMode::NoQuirks,
+            &mut CustomMediaEvaluator::none(),
+        );
+        (matches, serialized)
+    }
+
     /// Register a custom property via script (`CSS.registerProperty()`).
     /// On success all styles are invalidated so that declarations of the
     /// property are re-parsed against the new registration.

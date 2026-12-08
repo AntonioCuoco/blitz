@@ -468,6 +468,9 @@ impl Document for ScriptDocument {
             self.runtime.run_jobs("mutation observers");
         }
 
+        // `matchMedia` changes, `IntersectionObserver` and `ResizeObserver`
+        ran |= self.runtime.update_rendering();
+
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven
         if self.inner.borrow().has_pending_events() {

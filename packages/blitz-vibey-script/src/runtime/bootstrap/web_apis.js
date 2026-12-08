@@ -375,3 +375,597 @@
         }
         globalThis.WebSocket = WebSocket;
     }
+
+    // `String(location)` gives the URL, as in browsers
+    for (const name of ["toString", "valueOf"]) {
+        Object.defineProperty(location, name, {
+            value: name === "toString" ? function toString() { return this.href; } : function valueOf() { return this; },
+            writable: true,
+            configurable: true,
+        });
+    }
+
+    // The page is always shown and focused: Blitz renders a single, visible page
+    {
+        const documentProto = Object.getPrototypeOf(document);
+        const define = (name, get) => {
+            if (!(name in documentProto)) {
+                Object.defineProperty(documentProto, name, { get, configurable: true });
+            }
+        };
+        define("visibilityState", () => "visible");
+        define("hidden", () => false);
+        if (!("hasFocus" in documentProto)) {
+            documentProto.hasFocus = function hasFocus() {
+                return true;
+            };
+        }
+        const navigatorFields = {
+            language: "en-US",
+            languages: Object.freeze(["en-US", "en"]),
+            onLine: true,
+            cookieEnabled: false,
+            maxTouchPoints: 0,
+            webdriver: false,
+            pdfViewerEnabled: false,
+        };
+        for (const [name, value] of Object.entries(navigatorFields)) {
+            if (!(name in navigator)) navigator[name] = value;
+        }
+    }
+
+    // `AbortController` / `AbortSignal`
+    if (typeof globalThis.AbortController === "undefined") {
+        const abortError = () => new DOMException("signal is aborted without reason", "AbortError");
+        let constructing = false;
+        class AbortSignal extends EventTarget {
+            #aborted = false;
+            #reason = undefined;
+            constructor() {
+                if (!constructing) throw new TypeError("Illegal constructor");
+                super();
+                this.onabort = null;
+            }
+            get aborted() {
+                return this.#aborted;
+            }
+            get reason() {
+                return this.#reason;
+            }
+            throwIfAborted() {
+                if (this.#aborted) throw this.#reason;
+            }
+            static #create() {
+                constructing = true;
+                try {
+                    return new AbortSignal();
+                } finally {
+                    constructing = false;
+                }
+            }
+            static #signalAbort(signal, reason) {
+                if (signal.#aborted) return;
+                signal.#aborted = true;
+                signal.#reason = reason === undefined ? abortError() : reason;
+                signal.dispatchEvent(new Event("abort"));
+            }
+            static abort(reason) {
+                const signal = AbortSignal.#create();
+                AbortSignal.#signalAbort(signal, reason);
+                return signal;
+            }
+            static timeout(ms) {
+                const signal = AbortSignal.#create();
+                setTimeout(() => {
+                    AbortSignal.#signalAbort(signal, new DOMException("signal timed out", "TimeoutError"));
+                }, Number(ms));
+                return signal;
+            }
+            static any(signals) {
+                const result = AbortSignal.#create();
+                for (const signal of signals) {
+                    if (signal.aborted) {
+                        AbortSignal.#signalAbort(result, signal.reason);
+                        return result;
+                    }
+                }
+                for (const signal of signals) {
+                    signal.addEventListener("abort", () => AbortSignal.#signalAbort(result, signal.reason));
+                }
+                return result;
+            }
+            // Internal: used by AbortController
+            static __create() {
+                return AbortSignal.#create();
+            }
+            static __abort(signal, reason) {
+                AbortSignal.#signalAbort(signal, reason);
+            }
+        }
+        const createSignal = AbortSignal.__create;
+        const signalAbort = AbortSignal.__abort;
+        delete AbortSignal.__create;
+        delete AbortSignal.__abort;
+        class AbortController {
+            #signal = createSignal();
+            get signal() {
+                return this.#signal;
+            }
+            abort(reason) {
+                signalAbort(this.#signal, reason);
+            }
+        }
+        globalThis.AbortSignal = AbortSignal;
+        globalThis.AbortController = AbortController;
+
+        // `fetch` is synchronous underneath, so only a signal that is already
+        // aborted when `fetch` is called can stop it
+        const fetchWithoutSignal = globalThis.fetch;
+        globalThis.fetch = function fetch(input, init) {
+            const signal = (init && init.signal) || (input && typeof input === "object" && input.signal);
+            if (signal && signal.aborted) return Promise.reject(signal.reason);
+            return fetchWithoutSignal(input, init);
+        };
+    }
+
+    // `crypto`: secure random numbers. `crypto.subtle` is not available.
+    if (typeof globalThis.crypto === "undefined") {
+        const integerArrays = [
+            Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+            Int32Array, Uint32Array, BigInt64Array, BigUint64Array,
+        ];
+        const crypto = {
+            getRandomValues(array) {
+                if (!integerArrays.some((Type) => array instanceof Type)) {
+                    throw new DOMException(
+                        "The provided ArrayBufferView is not an integer array type.",
+                        "TypeMismatchError",
+                    );
+                }
+                if (array.byteLength > 65536) {
+                    throw new DOMException(
+                        `The ArrayBufferView's byte length (${array.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`,
+                        "QuotaExceededError",
+                    );
+                }
+                const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+                bytes.set(__blitz_random_bytes(array.byteLength));
+                return array;
+            },
+            randomUUID() {
+                const bytes = __blitz_random_bytes(16);
+                bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                const hex = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+                return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+            },
+        };
+        globalThis.crypto = crypto;
+    }
+
+    // `BroadcastChannel`: there is a single document, so messages only travel
+    // between channels of the same name within it
+    if (typeof globalThis.BroadcastChannel === "undefined") {
+        const channels = new Set();
+        class BroadcastChannel extends EventTarget {
+            #name;
+            #closed = false;
+            constructor(name) {
+                if (arguments.length === 0) {
+                    throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required, but only 0 present.");
+                }
+                super();
+                this.#name = String(name);
+                this.onmessage = null;
+                this.onmessageerror = null;
+                channels.add(this);
+            }
+            get name() {
+                return this.#name;
+            }
+            postMessage(message) {
+                if (this.#closed) {
+                    throw new DOMException("Channel is closed", "InvalidStateError");
+                }
+                const data = structuredClone(message);
+                const receivers = [...channels].filter((c) => c !== this && c.#name === this.#name);
+                setTimeout(() => {
+                    for (const receiver of receivers) {
+                        if (receiver.#closed) continue;
+                        receiver.dispatchEvent(new MessageEvent("message", { data: structuredClone(data), origin: location.origin }));
+                    }
+                }, 0);
+            }
+            close() {
+                this.#closed = true;
+                channels.delete(this);
+            }
+        }
+        globalThis.BroadcastChannel = BroadcastChannel;
+    }
+
+    // `matchMedia`: media queries are evaluated by Stylo against the document's
+    // viewport. When the viewport changes, Rust calls `__blitz_media_changed`,
+    // which fires `change` at the lists whose result changed.
+    if (typeof globalThis.matchMedia === "undefined") {
+        class MediaQueryListEvent extends Event {
+            constructor(type, init) {
+                super(type, init);
+                const options = init == null ? {} : Object(init);
+                Object.defineProperty(this, "media", { value: String(options.media ?? ""), configurable: true });
+                Object.defineProperty(this, "matches", { value: Boolean(options.matches), configurable: true });
+            }
+        }
+        // Every list is kept, so that it can fire `change` when the viewport changes
+        const lists = new Set();
+        let constructing = false;
+        class MediaQueryList extends EventTarget {
+            #query;
+            #media;
+            #matches;
+            constructor(query) {
+                if (!constructing) throw new TypeError("Illegal constructor");
+                super();
+                this.#query = query;
+                [this.#matches, this.#media] = __blitz_match_media(query);
+                this.onchange = null;
+                lists.add(this);
+            }
+            get media() {
+                return this.#media;
+            }
+            get matches() {
+                return this.#matches;
+            }
+            // Legacy listener API
+            addListener(listener) {
+                this.addEventListener("change", listener);
+            }
+            removeListener(listener) {
+                this.removeEventListener("change", listener);
+            }
+            static update(list) {
+                const [matches] = __blitz_match_media(list.#query);
+                if (matches === list.#matches) return;
+                list.#matches = matches;
+                list.dispatchEvent(new MediaQueryListEvent("change", { media: list.#media, matches }));
+            }
+        }
+        const updateList = MediaQueryList.update;
+        delete MediaQueryList.update;
+        globalThis.MediaQueryList = MediaQueryList;
+        globalThis.MediaQueryListEvent = MediaQueryListEvent;
+        globalThis.matchMedia = function matchMedia(query) {
+            if (arguments.length === 0) {
+                throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
+            }
+            constructing = true;
+            try {
+                return new MediaQueryList(String(query));
+            } finally {
+                constructing = false;
+            }
+        };
+        globalThis.__blitz_media_changed = function () {
+            for (const list of lists) updateList(list);
+        };
+    }
+
+    // `IntersectionObserver` and `ResizeObserver`, measured with
+    // `getBoundingClientRect`. Rust calls `__blitz_update_layout_observers`
+    // after the DOM or the viewport changed.
+    {
+        const layoutObservers = new Set();
+        const rect = (x, y, width, height) => new DOMRectReadOnly(x, y, width, height);
+        const parseMargin = (margin) => {
+            const parts = String(margin ?? "0px").trim().split(/\s+/);
+            const values = parts.map((part) => {
+                const match = /^(-?[\d.]+)(px|%)?$/.exec(part);
+                if (!match) {
+                    throw new DOMException("rootMargin must be specified in pixels or percent.", "SyntaxError");
+                }
+                return { value: Number(match[1]), percent: match[2] === "%" };
+            });
+            const [top, right = top, bottom = top, left = right] = values;
+            return { top, right, bottom, left };
+        };
+        const resolveMargin = ({ value, percent }, size) => (percent ? (value * size) / 100 : value);
+
+        class IntersectionObserver {
+            #callback;
+            #targets = new Map();
+            #margin;
+            #queue = [];
+            constructor(callback, options = {}) {
+                if (typeof callback !== "function") {
+                    throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
+                }
+                this.#callback = callback;
+                this.#margin = parseMargin(options.rootMargin);
+                const thresholds = options.threshold === undefined ? [0] : [].concat(options.threshold).map(Number);
+                if (thresholds.some((t) => !(t >= 0 && t <= 1))) {
+                    throw new RangeError("Threshold values must be numbers between 0 and 1");
+                }
+                Object.defineProperties(this, {
+                    root: { value: options.root ?? null, enumerable: true },
+                    rootMargin: { value: String(options.rootMargin ?? "0px"), enumerable: true },
+                    thresholds: { value: Object.freeze(thresholds.sort((a, b) => a - b)), enumerable: true },
+                });
+            }
+            observe(target) {
+                if (this.#targets.has(target)) return;
+                // -2: never reported, so the first update always notifies
+                this.#targets.set(target, { thresholdIndex: -2, intersecting: false });
+                layoutObservers.add(this);
+                __blitz_observe_layout();
+            }
+            unobserve(target) {
+                this.#targets.delete(target);
+            }
+            disconnect() {
+                this.#targets.clear();
+                layoutObservers.delete(this);
+            }
+            takeRecords() {
+                const records = this.#queue;
+                this.#queue = [];
+                return records;
+            }
+            #rootBounds() {
+                let bounds;
+                if (this.root && this.root.nodeType === 1) {
+                    bounds = this.root.getBoundingClientRect();
+                } else {
+                    bounds = rect(0, 0, innerWidth, innerHeight);
+                }
+                const m = this.#margin;
+                const top = bounds.top - resolveMargin(m.top, bounds.height);
+                const left = bounds.left - resolveMargin(m.left, bounds.width);
+                const bottom = bounds.bottom + resolveMargin(m.bottom, bounds.height);
+                const right = bounds.right + resolveMargin(m.right, bounds.width);
+                return rect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+            }
+            update() {
+                const rootBounds = this.#rootBounds();
+                const time = performance.now();
+                for (const [target, state] of this.#targets) {
+                    const box = target.isConnected ? target.getBoundingClientRect() : rect(0, 0, 0, 0);
+                    const left = Math.max(box.left, rootBounds.left);
+                    const top = Math.max(box.top, rootBounds.top);
+                    const right = Math.min(box.right, rootBounds.right);
+                    const bottom = Math.min(box.bottom, rootBounds.bottom);
+                    // Edge-adjacent boxes intersect (with zero area)
+                    const intersecting = target.isConnected && right >= left && bottom >= top;
+                    const intersection = intersecting ? rect(left, top, right - left, bottom - top) : rect(0, 0, 0, 0);
+                    const targetArea = box.width * box.height;
+                    const ratio = !intersecting ? 0
+                        : targetArea > 0 ? (intersection.width * intersection.height) / targetArea
+                        : 1;
+                    const thresholdIndex = intersecting
+                        ? this.thresholds.filter((t) => t <= ratio).length
+                        : -1;
+                    if (thresholdIndex === state.thresholdIndex && intersecting === state.intersecting) continue;
+                    state.thresholdIndex = thresholdIndex;
+                    state.intersecting = intersecting;
+                    this.#queue.push({
+                        time,
+                        rootBounds,
+                        boundingClientRect: box,
+                        intersectionRect: intersection,
+                        isIntersecting: intersecting,
+                        intersectionRatio: ratio,
+                        target,
+                    });
+                }
+                const records = this.takeRecords();
+                if (records.length) this.#callback.call(this, records, this);
+            }
+        }
+
+        const boxSizes = (target) => {
+            const box = target.getBoundingClientRect();
+            const style = getComputedStyle(target);
+            const px = (name) => parseFloat(style.getPropertyValue(name)) || 0;
+            const padding = {
+                top: px("padding-top"), right: px("padding-right"),
+                bottom: px("padding-bottom"), left: px("padding-left"),
+            };
+            const border = {
+                top: px("border-top-width"), right: px("border-right-width"),
+                bottom: px("border-bottom-width"), left: px("border-left-width"),
+            };
+            const content = {
+                width: Math.max(0, box.width - padding.left - padding.right - border.left - border.right),
+                height: Math.max(0, box.height - padding.top - padding.bottom - border.top - border.bottom),
+            };
+            return { border: { width: box.width, height: box.height }, content, padding };
+        };
+        class ResizeObserver {
+            #callback;
+            #targets = new Map();
+            constructor(callback) {
+                if (typeof callback !== "function") {
+                    throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
+                }
+                this.#callback = callback;
+            }
+            observe(target, options = {}) {
+                // The size last reported: none yet (0x0 is not reported)
+                this.#targets.set(target, { box: options.box ?? "content-box", width: 0, height: 0 });
+                layoutObservers.add(this);
+                __blitz_observe_layout();
+            }
+            unobserve(target) {
+                this.#targets.delete(target);
+            }
+            disconnect() {
+                this.#targets.clear();
+                layoutObservers.delete(this);
+            }
+            update() {
+                const entries = [];
+                for (const [target, state] of this.#targets) {
+                    const sizes = target.isConnected
+                        ? boxSizes(target)
+                        : { border: { width: 0, height: 0 }, content: { width: 0, height: 0 }, padding: { top: 0, left: 0 } };
+                    const observed = state.box === "border-box" ? sizes.border : sizes.content;
+                    if (observed.width === state.width && observed.height === state.height) continue;
+                    state.width = observed.width;
+                    state.height = observed.height;
+                    const size = (s) => Object.freeze([Object.freeze({ inlineSize: s.width, blockSize: s.height })]);
+                    entries.push({
+                        target,
+                        contentRect: rect(sizes.padding.left, sizes.padding.top, sizes.content.width, sizes.content.height),
+                        contentBoxSize: size(sizes.content),
+                        borderBoxSize: size(sizes.border),
+                        devicePixelContentBoxSize: size({
+                            width: Math.round(sizes.content.width * devicePixelRatio),
+                            height: Math.round(sizes.content.height * devicePixelRatio),
+                        }),
+                    });
+                }
+                if (entries.length) this.#callback.call(this, entries, this);
+            }
+        }
+
+        globalThis.IntersectionObserver = IntersectionObserver;
+        globalThis.ResizeObserver = ResizeObserver;
+        globalThis.__blitz_update_layout_observers = function () {
+            for (const observer of [...layoutObservers]) {
+                try {
+                    observer.update();
+                } catch (error) {
+                    queueMicrotask(() => {
+                        throw error;
+                    });
+                }
+            }
+        };
+    }
+
+    // Reflected content attributes (`link.rel`, `img.alt`, `script.async`...).
+    // All elements share one prototype, so each property is defined on every
+    // element; properties with a native implementation are left alone.
+    {
+        const elementProto = Object.getPrototypeOf(document.createElement("div"));
+        const reflect = (prop, get, set) => {
+            if (Object.prototype.hasOwnProperty.call(elementProto, prop)) return;
+            Object.defineProperty(elementProto, prop, { get, set, configurable: true, enumerable: true });
+        };
+        const strings = {
+            rel: "rel", alt: "alt", title: "title", lang: "lang", dir: "dir", name: "name",
+            target: "target", download: "download", media: "media", as: "as",
+            integrity: "integrity", hreflang: "hreflang", sizes: "sizes", srcset: "srcset",
+            accept: "accept", autocomplete: "autocomplete", inputMode: "inputmode",
+            enterKeyHint: "enterkeyhint", pattern: "pattern", min: "min", max: "max", step: "step",
+            htmlFor: "for", label: "label", charset: "charset", httpEquiv: "http-equiv",
+            referrerPolicy: "referrerpolicy", nonce: "nonce", slot: "slot", role: "role",
+            loading: "loading", decoding: "decoding", accessKey: "accesskey", rev: "rev",
+            useMap: "usemap", wrap: "wrap", scope: "scope", abbr: "abbr", headers: "headers",
+            dateTime: "datetime", cite: "cite", shape: "shape", coords: "coords",
+            ping: "ping", allow: "allow", sandbox: "sandbox", kind: "kind", srclang: "srclang",
+            enctype: "enctype", method: "method", formMethod: "formmethod", popover: "popover",
+        };
+        for (const [prop, attr] of Object.entries(strings)) {
+            reflect(prop,
+                function () { return this.getAttribute(attr) ?? ""; },
+                function (value) { this.setAttribute(attr, String(value)); });
+        }
+        const booleans = {
+            async: "async", defer: "defer", noModule: "nomodule", readOnly: "readonly",
+            required: "required", multiple: "multiple", selected: "selected", open: "open",
+            controls: "controls", autoplay: "autoplay", loop: "loop", muted: "muted",
+            playsInline: "playsinline", noValidate: "novalidate", formNoValidate: "formnovalidate",
+            reversed: "reversed", isMap: "ismap", default: "default", inert: "inert",
+            allowFullscreen: "allowfullscreen", noShade: "noshade", defaultChecked: "checked",
+            defaultSelected: "selected",
+        };
+        for (const [prop, attr] of Object.entries(booleans)) {
+            reflect(prop,
+                function () { return this.hasAttribute(attr); },
+                function (value) { if (value) this.setAttribute(attr, ""); else this.removeAttribute(attr); });
+        }
+        // Enumerated attributes whose missing/invalid value is `null`
+        const nullable = { crossOrigin: "crossorigin" };
+        for (const [prop, attr] of Object.entries(nullable)) {
+            reflect(prop,
+                function () {
+                    const value = this.getAttribute(attr);
+                    if (value === null) return null;
+                    return value.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous";
+                },
+                function (value) { if (value === null) this.removeAttribute(attr); else this.setAttribute(attr, String(value)); });
+        }
+        // URLs, resolved against the document's URL
+        const urls = { src: "src", action: "action", formAction: "formaction", poster: "poster", data: "data", longDesc: "longdesc" };
+        for (const [prop, attr] of Object.entries(urls)) {
+            reflect(prop,
+                function () {
+                    const value = this.getAttribute(attr);
+                    if (value === null) return "";
+                    try { return new URL(value, location.href).href; } catch (e) { return value; }
+                },
+                function (value) { this.setAttribute(attr, String(value)); });
+        }
+        // Integers, with their default when missing or invalid
+        const focusableByDefault = new Set(["A", "AREA", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "IFRAME", "SUMMARY"]);
+        const integers = {
+            tabIndex: ["tabindex", (el) => (focusableByDefault.has(el.tagName) ? 0 : -1)],
+            maxLength: ["maxlength", () => -1], minLength: ["minlength", () => -1],
+            size: ["size", (el) => (el.tagName === "SELECT" ? 0 : 20)],
+            rows: ["rows", (el) => (el.tagName === "TEXTAREA" ? 2 : 0)], cols: ["cols", () => 20],
+            colSpan: ["colspan", () => 1], rowSpan: ["rowspan", () => 1], span: ["span", () => 1],
+            start: ["start", () => 1], border: ["border", () => 0],
+        };
+        for (const [prop, [attr, fallback]] of Object.entries(integers)) {
+            reflect(prop,
+                function () {
+                    const value = parseInt(this.getAttribute(attr) ?? "", 10);
+                    return Number.isNaN(value) ? fallback(this) : value;
+                },
+                function (value) { this.setAttribute(attr, String(Math.trunc(Number(value)) || 0)); });
+        }
+        // `draggable`, `spellcheck`, `contentEditable`, `translate`
+        reflect("draggable",
+            function () {
+                const value = this.getAttribute("draggable");
+                if (value !== null) return value === "true";
+                return this.tagName === "IMG" || (this.tagName === "A" && this.hasAttribute("href"));
+            },
+            function (value) { this.setAttribute("draggable", value ? "true" : "false"); });
+        reflect("spellcheck",
+            function () { return this.getAttribute("spellcheck") !== "false"; },
+            function (value) { this.setAttribute("spellcheck", value ? "true" : "false"); });
+        reflect("translate",
+            function () { return this.getAttribute("translate") !== "no"; },
+            function (value) { this.setAttribute("translate", value ? "yes" : "no"); });
+        reflect("contentEditable",
+            function () {
+                const value = this.getAttribute("contenteditable");
+                if (value === null) return "inherit";
+                return value === "" ? "true" : value.toLowerCase();
+            },
+            function (value) {
+                if (String(value).toLowerCase() === "inherit") this.removeAttribute("contenteditable");
+                else this.setAttribute("contenteditable", String(value));
+            });
+        reflect("isContentEditable",
+            function () {
+                for (let el = this; el && el.nodeType === 1; el = el.parentNode) {
+                    const value = el.getAttribute("contenteditable");
+                    if (value === "" || value === "true" || value === "plaintext-only") return true;
+                    if (value === "false") return false;
+                }
+                return false;
+            });
+        // `relList` (a read-only token list view of `rel`)
+        reflect("relList",
+            function () {
+                const tokens = (this.getAttribute("rel") || "").split(/\s+/).filter(Boolean);
+                return Object.assign(tokens.slice(), {
+                    contains: (token) => tokens.includes(String(token)),
+                    supports: (token) => ["stylesheet", "preload", "modulepreload", "prefetch", "icon"].includes(String(token).toLowerCase()),
+                    value: tokens.join(" "),
+                });
+            });
+    }

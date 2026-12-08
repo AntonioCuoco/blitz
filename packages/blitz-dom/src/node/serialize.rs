@@ -25,6 +25,11 @@ struct SerializeOpts {
     skip_root_transform: bool,
     /// Leave the root background to CSS box painting rather than usvg
     skip_root_background: bool,
+    /// Follow the HTML fragment serialization algorithm (as `innerHTML` does):
+    /// HTML elements without children get an end tag (`<div></div>`) and void
+    /// elements none (`<br>`). Otherwise childless elements are written
+    /// self-closed (`<div />`).
+    html_fragment: bool,
 }
 
 impl SerializeOpts {
@@ -35,8 +40,36 @@ impl SerializeOpts {
             xml_namespaces: false,
             skip_root_transform: false,
             skip_root_background: false,
+            html_fragment: false,
         }
     }
+}
+
+/// HTML void elements, which have no end tag
+/// <https://html.spec.whatwg.org/multipage/syntax.html#void-elements>
+fn is_void_element(name: &QualName) -> bool {
+    name.ns == ns!(html)
+        && matches!(
+            name.local.as_ref(),
+            "area"
+                | "base"
+                | "basefont"
+                | "bgsound"
+                | "br"
+                | "col"
+                | "embed"
+                | "frame"
+                | "hr"
+                | "img"
+                | "input"
+                | "keygen"
+                | "link"
+                | "meta"
+                | "param"
+                | "source"
+                | "track"
+                | "wbr"
+        )
 }
 
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -148,6 +181,17 @@ impl Node {
         self.write_outer_html_in_style(writer, SerializeOpts::html(OutputStyle::Normal), 0);
     }
 
+    /// Writes the HTML of this node and all its children following the HTML
+    /// fragment serialization algorithm, as `outerHTML` does in browsers:
+    /// `<div></div>` and `<br>` rather than `<div />` and `<br />`.
+    pub fn write_html_fragment(&self, writer: &mut String) {
+        let opts = SerializeOpts {
+            html_fragment: true,
+            ..SerializeOpts::html(OutputStyle::Normal)
+        };
+        self.write_outer_html_in_style(writer, opts, 0);
+    }
+
     pub fn write_outer_html_pretty(&self, writer: &mut String) {
         self.write_outer_html_in_style(writer, SerializeOpts::html(OutputStyle::Pretty), 0);
     }
@@ -163,6 +207,7 @@ impl Node {
             xml_namespaces: true,
             skip_root_transform: true,
             skip_root_background: true,
+            html_fragment: false,
         };
         self.write_outer_html_in_style(&mut output, opts, 0);
         output
@@ -288,15 +333,19 @@ impl Node {
                 {
                     writer.push_str(" style=\"background-color:initial!important\"");
                 }
-                if !has_children {
+                let is_html = data.name.ns == ns!(html);
+                if !has_children && !(opts.html_fragment && is_html) {
                     writer.push_str(" /");
                 }
                 writer.push('>');
+                if opts.html_fragment && is_void_element(&data.name) {
+                    return;
+                }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
                 }
 
-                if has_children {
+                if has_children || (opts.html_fragment && is_html) {
                     for &child_id in &self.children {
                         self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
                     }
