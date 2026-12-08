@@ -101,13 +101,7 @@ async fn main() {
     );
 
     // Wait for assets
-    loop {
-        document.resolve(0.0);
-        if net.is_empty() {
-            break;
-        }
-    }
-    document.as_mut().resolve(0.0);
+    net.settle(|| document.resolve(0.0)).await;
 
     println!(
         "Loaded {url_string} at {width}x{height}@{scale}x; running {iters} paint iterations ({backend} backend)"

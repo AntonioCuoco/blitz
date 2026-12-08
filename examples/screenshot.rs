@@ -85,19 +85,8 @@ async fn main() {
 
     timer.time("Parsed document");
 
-    loop {
-        document.resolve(0.0);
-        if net.is_empty() {
-            break;
-        }
-    }
-
-    timer.time("Fetched assets");
-
-    // Compute style, layout, etc for HtmlDocument
-    document.as_mut().resolve(0.0);
-
-    timer.time("Resolved styles and layout");
+    net.settle(|| document.resolve(0.0)).await;
+    timer.time("Fetched assets and resolved styles and layout");
 
     // Determine height to render
     let computed_height = document.as_ref().root_element().final_layout().size.height;
