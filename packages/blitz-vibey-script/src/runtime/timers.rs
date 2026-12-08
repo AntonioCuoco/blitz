@@ -9,8 +9,13 @@ use crate::dom::dom_ctx;
 
 impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
+    /// (or now, if `<link>` `load` events are waiting to be fired)
     pub fn next_timer_deadline(&self) -> Option<Instant> {
-        self.ctx.state.borrow().timers.next_deadline()
+        let state = self.ctx.state.borrow();
+        if !state.pending_link_loads.is_empty() {
+            return Some(state.clock.now());
+        }
+        state.timers.next_deadline()
     }
 
     /// Run all timers that are currently due. Returns `true` if any JavaScript was run.

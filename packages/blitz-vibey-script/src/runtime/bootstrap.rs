@@ -23,6 +23,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/dom_exception.js"),
     "\n",
+    include_str!("bootstrap/events.js"),
+    "\n",
     include_str!("bootstrap/style.js"),
     "\n",
     include_str!("bootstrap/interfaces.js"),
@@ -34,6 +36,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/fonts.js"),
     "\n",
     include_str!("bootstrap/node_constants.js"),
+    "\n",
+    include_str!("bootstrap/web_apis.js"),
     "})();\n",
 );
 
@@ -96,6 +100,40 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         "removeEventListener",
         2,
         events::window_remove_event_listener,
+    );
+    register_global_fn(context, "dispatchEvent", 1, events::window_dispatch_event);
+    // Script-created events (`new Event(...)`, see the bootstrap) and their
+    // dispatch at DOM nodes
+    register_global_fn(
+        context,
+        "__blitz_create_event",
+        4,
+        events::create_script_event,
+    );
+    let node_proto = ctx.state.borrow().protos().node.clone();
+    crate::dom::define_method(
+        &node_proto,
+        "dispatchEvent",
+        1,
+        events::node_dispatch_event,
+        context,
+    );
+
+    // High resolution time (`performance`, see the bootstrap)
+    register_global_fn(
+        context,
+        "__blitz_performance_now",
+        0,
+        window::performance_now,
+    );
+    register_global_fn(context, "__blitz_time_origin", 0, window::time_origin);
+
+    // `MutationObserver` (see the bootstrap): opt in to mutation delivery
+    register_global_fn(
+        context,
+        "__blitz_observe_mutations",
+        0,
+        super::mutations::enable_delivery,
     );
 
     // Embedder message channel (see `ScriptDocument::take_messages`)

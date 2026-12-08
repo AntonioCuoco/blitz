@@ -7,7 +7,10 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::{Context, JsError, JsNativeError, JsResult, Source};
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::{
+    Context, JsError, JsNativeError, JsResult, JsString, NativeFunction, Source, js_string,
+};
 use url::Url;
 
 use super::{ScriptRuntime, events::report_js_error};
@@ -88,6 +91,55 @@ impl ModuleLoader for BlitzModuleLoader {
         let module = Module::parse(source, None, &mut context.borrow_mut())?;
         self.insert(url, module.clone());
         Ok(module)
+    }
+
+    /// Populate `import.meta` for a module: `url` (the module's own URL, or the
+    /// document base URL for inline modules) and `resolve(specifier)`. Bundlers
+    /// and dev servers (e.g. Vite) build asset URLs with
+    /// `new URL(path, import.meta.url)`, which throws when `url` is missing.
+    fn init_import_meta(
+        self: Rc<Self>,
+        import_meta: &JsObject,
+        module: &Module,
+        context: &mut Context,
+    ) {
+        let module_url = module
+            .path()
+            .and_then(|path| path.to_str())
+            .and_then(|path| Url::parse(path).ok())
+            .or_else(|| self.base_url.clone());
+        let Some(module_url) = module_url else {
+            return;
+        };
+        let _ = import_meta.create_data_property_or_throw(
+            js_string!("url"),
+            JsString::from(module_url.as_str()),
+            context,
+        );
+        let resolve = NativeFunction::from_copy_closure_with_captures(
+            |_, args, base: &String, context| {
+                let specifier = args
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_string(context)?
+                    .to_std_string_escaped();
+                let resolved = Url::parse(&specifier)
+                    .or_else(|_| Url::parse(base).and_then(|base| base.join(&specifier)));
+                match resolved {
+                    Ok(url) => Ok(JsString::from(url.as_str()).into()),
+                    Err(_) => Err(JsNativeError::typ()
+                        .with_message(format!("could not resolve module specifier {specifier:?}"))
+                        .into()),
+                }
+            },
+            module_url.to_string(),
+        );
+        let resolve = FunctionObjectBuilder::new(context.realm(), resolve)
+            .name(js_string!("resolve"))
+            .length(1)
+            .build();
+        let _ = import_meta.create_data_property_or_throw(js_string!("resolve"), resolve, context);
     }
 }
 

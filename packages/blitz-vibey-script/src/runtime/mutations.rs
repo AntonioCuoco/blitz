@@ -1,0 +1,280 @@
+//! DOM mutation tracking, backing `MutationObserver` and the `load` events of
+//! `<link>` elements inserted by script.
+//!
+//! The document's mutator already reports every mutation to nodes in the
+//! document to its devtools provider. A [`MutationTap`] is installed as that
+//! provider (forwarding to any provider set before it) and buffers the records
+//! in a [`MutationLog`]. The runtime drains the log after each microtask
+//! checkpoint (see [`ScriptRuntime::process_mutations`]).
+//!
+//! Limitations: records carry no `oldValue`, and mutations inside subtrees
+//! which are not in the document are not observed.
+
+use std::sync::{Arc, Mutex};
+
+use blitz_dom::{BaseDocument, NodeId, local_name};
+use blitz_traits::devtools::{
+    AttributeChanged, CharacterDataChanged, DevtoolsProvider, MutationRecord, NodeInserted,
+    NodeRemoved,
+};
+use boa_engine::object::builtins::JsArray;
+use boa_engine::{Context, JsResult, JsValue};
+
+use super::ScriptRuntime;
+use super::events::report_js_error;
+use crate::dom::{dom_ctx, js_str, node_or_null, node_wrapper};
+use crate::state::DomCtx;
+
+/// Records beyond this many (between two drains) are dropped, bounding memory
+/// use if the document is mutated while no script runs
+const MAX_BUFFERED_RECORDS: usize = 100_000;
+
+/// `<link rel>` keywords for which a `load` event is fired once the link is
+/// inserted by script
+const LOADING_LINK_RELS: &[&str] = &["stylesheet", "preload", "modulepreload", "prefetch"];
+
+/// Mutation records buffered for the runtime, each with a sequence number
+#[derive(Clone, Default)]
+pub(crate) struct MutationLog(Arc<Mutex<Buffer>>);
+
+#[derive(Default)]
+struct Buffer {
+    records: Vec<(u64, MutationRecord)>,
+    /// Sequence number of the next record
+    next_seq: u64,
+}
+
+impl MutationLog {
+    fn push(&self, records: &[MutationRecord]) {
+        let mut buffer = self.0.lock().unwrap();
+        for record in records {
+            let seq = buffer.next_seq;
+            buffer.next_seq += 1;
+            if buffer.records.len() < MAX_BUFFERED_RECORDS {
+                buffer.records.push((seq, record.clone()));
+            }
+        }
+    }
+
+    fn take(&self) -> Vec<(u64, MutationRecord)> {
+        std::mem::take(&mut self.0.lock().unwrap().records)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().records.is_empty()
+    }
+
+    /// The sequence number the next record will get
+    fn next_seq(&self) -> u64 {
+        self.0.lock().unwrap().next_seq
+    }
+}
+
+/// Devtools provider which buffers mutations in a [`MutationLog`], then
+/// forwards them to the provider it replaced (if any)
+struct MutationTap {
+    log: MutationLog,
+    next: Option<Arc<dyn DevtoolsProvider>>,
+}
+
+impl DevtoolsProvider for MutationTap {
+    fn mutations(&self, records: &[MutationRecord]) {
+        self.log.push(records);
+        if let Some(next) = &self.next {
+            next.mutations(records);
+        }
+    }
+
+    fn document_dropped(&self) {
+        if let Some(next) = &self.next {
+            next.document_dropped();
+        }
+    }
+}
+
+/// Start recording the document's mutations into `log`
+pub(crate) fn install(doc: &mut BaseDocument, log: &MutationLog) {
+    let next = doc.devtools_provider().cloned();
+    doc.set_devtools_provider(Some(Arc::new(MutationTap {
+        log: log.clone(),
+        next,
+    })));
+}
+
+/// `__blitz_observe_mutations()`: called by `MutationObserver.observe`. Turns on
+/// delivery of mutation records to JavaScript, and returns the sequence number
+/// of the next record (earlier records are not delivered to that observer).
+pub(crate) fn enable_delivery(
+    _: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let mut state = ctx.state.borrow_mut();
+    state.deliver_mutations = true;
+    Ok(JsValue::from(state.mutation_log.next_seq() as f64))
+}
+
+impl ScriptRuntime {
+    /// Process the mutations made since the last call: queue `load` events for
+    /// inserted `<link>` elements, and pass the records to the bootstrap's
+    /// `MutationObserver` implementation (`__blitz_deliver_mutations`).
+    ///
+    /// Returns `true` if records were delivered to JavaScript (whose callbacks
+    /// may have queued microtasks or made further mutations).
+    pub(crate) fn process_mutations(&mut self) -> bool {
+        let records = self.ctx.state.borrow().mutation_log.take();
+        if records.is_empty() {
+            return false;
+        }
+        queue_link_loads(&self.ctx, &records);
+        if !self.ctx.state.borrow().deliver_mutations {
+            return false;
+        }
+
+        let ctx = self.ctx.clone();
+        let context = &mut self.context;
+        let raw: Vec<JsValue> = records
+            .iter()
+            .filter_map(|(seq, record)| raw_record(&ctx, *seq, record, context))
+            .collect();
+        if raw.is_empty() {
+            return false;
+        }
+        let raw = JsArray::from_iter(raw, context);
+        if let Err(error) =
+            crate::dom::call_js_helper("__blitz_deliver_mutations", &[raw.into()], context)
+        {
+            report_js_error(&ctx, context, "MutationObserver", &error);
+        }
+        true
+    }
+}
+
+/// A mutation record as passed to `__blitz_deliver_mutations`:
+/// `[seq, type, target, node, attributeName, previousSibling, removed]`.
+/// Returns `None` for records about nodes which no longer exist and which
+/// script never saw (no observer can tell them apart).
+fn raw_record(
+    ctx: &DomCtx,
+    seq: u64,
+    record: &MutationRecord,
+    context: &mut Context,
+) -> Option<JsValue> {
+    // Only hand out wrappers for nodes that still exist (or that script already
+    // holds): a wrapper for a dropped node would be cached under an id which
+    // may be reused by a later node
+    let known = |node_id: NodeId| {
+        ctx.doc.borrow().get_node(node_id).is_some()
+            || ctx.state.borrow().node_wrappers.contains_key(&node_id)
+    };
+    let null = JsValue::null;
+    let fields: [JsValue; 7] = match record {
+        MutationRecord::NodeInserted(NodeInserted {
+            parent_id,
+            node_id,
+            previous_sibling_id,
+        }) => {
+            if !known(*parent_id) || !known(*node_id) {
+                return None;
+            }
+            [
+                JsValue::from(seq as f64),
+                js_str("childList"),
+                node_wrapper(ctx, *parent_id, context).into(),
+                node_wrapper(ctx, *node_id, context).into(),
+                null(),
+                node_or_null(ctx, previous_sibling_id.filter(|id| known(*id)), context),
+                JsValue::from(false),
+            ]
+        }
+        MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id }) => {
+            if !known(*parent_id) || !known(*node_id) {
+                return None;
+            }
+            [
+                JsValue::from(seq as f64),
+                js_str("childList"),
+                node_wrapper(ctx, *parent_id, context).into(),
+                node_wrapper(ctx, *node_id, context).into(),
+                null(),
+                null(),
+                JsValue::from(true),
+            ]
+        }
+        MutationRecord::AttributeChanged(AttributeChanged { node_id, name }) => {
+            if !known(*node_id) {
+                return None;
+            }
+            [
+                JsValue::from(seq as f64),
+                js_str("attributes"),
+                node_wrapper(ctx, *node_id, context).into(),
+                null(),
+                js_str(name),
+                null(),
+                JsValue::from(false),
+            ]
+        }
+        MutationRecord::CharacterDataChanged(CharacterDataChanged { node_id }) => {
+            if !known(*node_id) {
+                return None;
+            }
+            [
+                JsValue::from(seq as f64),
+                js_str("characterData"),
+                node_wrapper(ctx, *node_id, context).into(),
+                null(),
+                null(),
+                null(),
+                JsValue::from(false),
+            ]
+        }
+    };
+    Some(JsArray::from_iter(fields, context).into())
+}
+
+/// Queue a `load` event for each loading `<link>` element (see
+/// [`LOADING_LINK_RELS`]) in the subtrees inserted by `records`
+fn queue_link_loads(ctx: &DomCtx, records: &[(u64, MutationRecord)]) {
+    let doc = ctx.doc.borrow();
+    let mut found = Vec::new();
+    for (_, record) in records {
+        let MutationRecord::NodeInserted(NodeInserted { node_id, .. }) = record else {
+            continue;
+        };
+        let mut stack = vec![*node_id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = doc.get_node(id) else {
+                continue;
+            };
+            if let Some(element) = node.element_data() {
+                if element.name.local == local_name!("link") && is_loading_link(element) {
+                    found.push(id);
+                }
+            }
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    drop(doc);
+    if found.is_empty() {
+        return;
+    }
+    let mut state = ctx.state.borrow_mut();
+    for id in found {
+        if !state.pending_link_loads.contains(&id) {
+            state.pending_link_loads.push(id);
+        }
+    }
+}
+
+fn is_loading_link(element: &blitz_dom::ElementData) -> bool {
+    element.attr(local_name!("href")).is_some()
+        && element.attr(local_name!("rel")).is_some_and(|rel| {
+            rel.split_ascii_whitespace().any(|keyword| {
+                LOADING_LINK_RELS
+                    .iter()
+                    .any(|rel| keyword.eq_ignore_ascii_case(rel))
+            })
+        })
+}

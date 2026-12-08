@@ -23,6 +23,7 @@ mod css;
 mod events;
 mod fetch;
 mod modules;
+pub(crate) mod mutations;
 mod timers;
 mod window;
 
@@ -137,10 +138,20 @@ impl ScriptRuntime {
         }
     }
 
-    /// Run pending promise jobs (microtasks)
+    /// Run pending promise jobs (microtasks), then process the DOM mutations
+    /// they made (see [`process_mutations`](Self::process_mutations)).
+    /// `MutationObserver` callbacks may queue further microtasks and make
+    /// further mutations, so this alternates until both settle (bounded, so
+    /// that observers which keep mutating what they observe cannot hang).
     pub fn run_jobs(&mut self, description: &str) {
-        if let Err(error) = self.context.run_jobs() {
-            report_js_error(&self.ctx, &mut self.context, description, &error);
+        const MAX_ROUNDS: usize = 64;
+        for _ in 0..MAX_ROUNDS {
+            if let Err(error) = self.context.run_jobs() {
+                report_js_error(&self.ctx, &mut self.context, description, &error);
+            }
+            if !self.process_mutations() {
+                break;
+            }
         }
     }
 

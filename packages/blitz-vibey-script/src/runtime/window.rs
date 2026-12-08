@@ -221,3 +221,26 @@ pub(super) fn send_message(
     ctx.state.borrow_mut().outbound_messages.push(message);
     Ok(JsValue::undefined())
 }
+
+/// `performance.now()`: milliseconds since the document's time origin,
+/// measured on the document clock (so virtual time is observed consistently
+/// with timers and `Date`)
+pub(super) fn performance_now(
+    _: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let state = ctx.state.borrow();
+    let elapsed = state
+        .clock
+        .now()
+        .saturating_duration_since(state.time_origin.instant);
+    Ok(JsValue::from(elapsed.as_secs_f64() * 1000.0))
+}
+
+/// `performance.timeOrigin`: the time origin, in milliseconds since the Unix epoch
+pub(super) fn time_origin(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    Ok(JsValue::from(ctx.state.borrow().time_origin.unix_millis))
+}

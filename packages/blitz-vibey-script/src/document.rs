@@ -83,6 +83,12 @@ impl ScriptDocument {
         let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
             Rc::new(RefCell::new(Box::new(DefaultScriptFetcher)));
         let runtime = ScriptRuntime::new(Rc::clone(&inner), base_url.as_ref(), Rc::clone(&fetcher));
+        // Record the document's mutations for `MutationObserver` and `<link>`
+        // load events
+        crate::runtime::mutations::install(
+            &mut inner.borrow_mut(),
+            &runtime.ctx.state.borrow().mutation_log,
+        );
 
         Self {
             inner,
@@ -454,6 +460,13 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.runtime.run_due_timers();
+        ran |= self.runtime.fire_link_loads();
+
+        // Deliver mutations made outside of script (e.g. by the embedder) to
+        // `MutationObserver`s
+        if !self.runtime.ctx.state.borrow().mutation_log.is_empty() {
+            self.runtime.run_jobs("mutation observers");
+        }
 
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven

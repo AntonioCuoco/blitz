@@ -44,6 +44,27 @@ impl ReadyState {
     }
 }
 
+/// The document's time origin, against which `performance.now()` is measured
+pub(crate) struct TimeOrigin {
+    /// The origin on the document clock
+    pub instant: web_time::Instant,
+    /// The origin in milliseconds since the Unix epoch (`performance.timeOrigin`)
+    pub unix_millis: f64,
+}
+
+impl Default for TimeOrigin {
+    fn default() -> Self {
+        let unix_millis = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        Self {
+            instant: web_time::Instant::now(),
+            unix_millis,
+        }
+    }
+}
+
 /// An event listener registered via `addEventListener`
 #[derive(Clone)]
 pub(crate) struct Listener {
@@ -80,6 +101,16 @@ pub(crate) struct RuntimeState {
     pub timers: TimerQueue,
     /// The clock driving timer deadlines and `Date`
     pub clock: ScriptClock,
+    /// The time origin for `performance.now()`
+    pub time_origin: TimeOrigin,
+    /// DOM mutations made since they were last processed, shared with the
+    /// document (see [`crate::runtime::mutations`])
+    pub mutation_log: crate::runtime::mutations::MutationLog,
+    /// Whether a `MutationObserver` has ever observed a node, so that mutation
+    /// records need to be delivered to JavaScript
+    pub deliver_mutations: bool,
+    /// `<link>` elements inserted by script, whose `load` event is still due
+    pub pending_link_loads: Vec<NodeId>,
     /// Messages sent from JavaScript to the embedder via the
     /// `__blitz_send_message` native function. Drained with
     /// [`ScriptDocument::take_messages`](crate::ScriptDocument::take_messages).

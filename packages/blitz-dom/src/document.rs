@@ -662,6 +662,12 @@ impl BaseDocument {
         self.devtools_provider = devtools_provider;
     }
 
+    /// The Document's devtools provider, if any (see [`Self::set_devtools_provider`])
+    #[cfg(feature = "devtools")]
+    pub fn devtools_provider(&self) -> Option<&Arc<dyn blitz_traits::devtools::DevtoolsProvider>> {
+        self.devtools_provider.as_ref()
+    }
+
     /// The title shown for this document in devtools, if overridden with
     /// [`Self::set_devtools_title`]
     #[cfg(feature = "devtools")]
