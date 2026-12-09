@@ -64,6 +64,21 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     }
 }
 
+/// The maximum depth of the tree built by the parser (as in Blink's
+/// `kMaximumHTMLParserDOMTreeDepth`). Deeper elements become siblings.
+pub const MAX_PARSER_DEPTH: usize = 512;
+
+/// The number of ancestors of `node`.
+fn depth(mutr: &DocumentMutator<'_>, node: NodeId) -> usize {
+    let mut depth = 0;
+    let mut current = node;
+    while let Some(parent) = mutr.parent_id(current) {
+        depth += 1;
+        current = parent;
+    }
+    depth
+}
+
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<'m, 'doc> {
         DocumentHtmlParser {
@@ -220,7 +235,22 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
         match child {
-            NodeOrText::AppendNode(id) => self.mutr().append_children(*parent_id, &[id]),
+            NodeOrText::AppendNode(id) => {
+                // Like Blink, cap the depth of the parsed tree: below
+                // MAX_PARSER_DEPTH, elements are attached to the parent's parent.
+                // Style, layout and paint recurse along the tree, so an
+                // unbounded depth (`<div>` x 20000) would overflow the stack.
+                let parent = {
+                    let mutr = self.mutr();
+                    match mutr.parent_id(*parent_id) {
+                        Some(grandparent) if depth(&mutr, *parent_id) >= MAX_PARSER_DEPTH => {
+                            grandparent
+                        }
+                        _ => *parent_id,
+                    }
+                };
+                self.mutr().append_children(parent, &[id])
+            }
             // If content to append is text, first attempt to append it to the last child of parent.
             // Else create a new text node and append it to the parent
             NodeOrText::AppendText(text) => {

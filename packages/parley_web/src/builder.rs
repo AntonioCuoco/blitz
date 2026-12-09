@@ -30,7 +30,14 @@ pub struct InlineBuilder<'a, B: Brush, Id> {
     runs: StyleRunBuilder<'a, B>,
     scratch: &'a mut InlineBuilderScratch,
     collapser: Collapser<Id>,
+    /// How many styles have been pushed to `runs` (see [`MAX_STYLES`]).
+    styles: usize,
 }
+
+/// Parley indexes styles with a `u16` and panics past `u16::MAX`. Spans opened
+/// after this many styles (e.g. 100 000 `<span>`s in one paragraph) reuse the
+/// current span's style instead of getting their own.
+const MAX_STYLES: usize = u16::MAX as usize - 1;
 
 #[derive(Debug)]
 struct Span {
@@ -68,6 +75,7 @@ impl<'a, B: Brush, Id: Copy + Ord> InlineBuilder<'a, B, Id> {
             runs,
             scratch,
             collapser: Collapser::with_text(text),
+            styles: 1,
         }
     }
 
@@ -76,6 +84,12 @@ impl<'a, B: Brush, Id: Copy + Ord> InlineBuilder<'a, B, Id> {
     pub fn push_span(&mut self, style: TextStyle<'_, '_, B>, transform: CaseTransform) {
         let parent = self.scratch.spans.last().unwrap();
         let white_space = WhiteSpace::from_style(&style);
+        if self.styles >= MAX_STYLES {
+            let (style, parent_style) = (parent.style, parent.parent_style);
+            self.open(style, parent_style, white_space, transform);
+            return;
+        }
+        self.styles += 1;
         let parent_style = Some(parent.style);
         let style = self.runs.push_style(style, parent_style);
         self.open(style, parent_style, white_space, transform);
@@ -92,6 +106,12 @@ impl<'a, B: Brush, Id: Copy + Ord> InlineBuilder<'a, B, Id> {
         let parent = self.scratch.spans.last().unwrap();
         let mut white_space = parent.white_space;
         let parent_style = parent.parent_style;
+        if self.styles >= MAX_STYLES {
+            let style = parent.style;
+            self.open(style, parent_style, white_space, transform);
+            return;
+        }
+        self.styles += 1;
         let style = self.runs.push_modified_style(
             parent.style,
             parent_style,

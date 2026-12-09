@@ -293,6 +293,7 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
+    check_insert(&ctx, context, parent_id, &[child_id])?;
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, child_id);
 
@@ -326,6 +327,7 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         return Ok(args[0].clone());
     }
 
+    check_insert(&ctx, context, parent_id, &[new_id])?;
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, new_id);
 
@@ -382,6 +384,7 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     }
 
     if new_id != old_id {
+        check_insert(&ctx, context, parent_id, &[new_id])?;
         // Inserting a DocumentFragment moves its children
         let node_ids = insertable_node_ids(&ctx, new_id);
 
@@ -461,6 +464,76 @@ fn arg_node_ids(
     Ok(node_ids)
 }
 
+/// The deepest level at which script may insert nodes. Style, layout and paint
+/// recurse along the tree, so script-built trees of unbounded depth would
+/// overflow the stack and take the whole process down. The HTML parser caps
+/// its trees at 512 levels (see `blitz_html::MAX_PARSER_DEPTH`).
+pub(crate) const MAX_SCRIPT_DEPTH: usize = 1024;
+
+/// The DOM's "ensure pre-insertion validity" checks that matter for the
+/// integrity of the tree: no cycles (a node inserted into its own subtree), no
+/// children for text and comments, no documents as children. Plus a depth
+/// limit ([`MAX_SCRIPT_DEPTH`]). Throws `HierarchyRequestError`.
+fn check_insert(
+    ctx: &crate::state::DomCtx,
+    context: &mut Context,
+    parent_id: NodeId,
+    node_ids: &[NodeId],
+) -> JsResult<()> {
+    let problem = {
+        let doc = ctx.doc.borrow();
+        hierarchy_problem(&doc, parent_id, node_ids)
+    };
+    match problem {
+        Some(message) => Err(super::dom_exception(
+            context,
+            "HierarchyRequestError",
+            message,
+        )),
+        None => Ok(()),
+    }
+}
+
+fn hierarchy_problem(
+    doc: &blitz_dom::BaseDocument,
+    parent_id: NodeId,
+    node_ids: &[NodeId],
+) -> Option<&'static str> {
+    let parent = doc.get_node(parent_id)?;
+    if matches!(parent.data, NodeData::Text(_) | NodeData::Comment { .. }) {
+        return Some("text and comment nodes cannot have children");
+    }
+    let mut ancestors = vec![parent_id];
+    let mut current = parent.parent;
+    while let Some(id) = current {
+        ancestors.push(id);
+        current = doc.get_node(id).and_then(|node| node.parent);
+    }
+    for node_id in node_ids {
+        if ancestors.contains(node_id) {
+            return Some("the new child is an inclusive ancestor of the parent");
+        }
+        if matches!(
+            doc.get_node(*node_id).map(|node| &node.data),
+            Some(NodeData::Document(_))
+        ) {
+            return Some("a document cannot be inserted into another node");
+        }
+    }
+    if ancestors.len() > MAX_SCRIPT_DEPTH {
+        return Some("the tree would be nested too deeply");
+    }
+    None
+}
+
+/// The parent of `node_id`, for the ChildNode methods (`before`, `after`...).
+fn parent_of(ctx: &crate::state::DomCtx, node_id: NodeId) -> Option<NodeId> {
+    ctx.doc
+        .borrow()
+        .get_node(node_id)
+        .and_then(|node| node.parent)
+}
+
 /// Detach (rather than drop) any already-parented nodes so that JS wrappers
 /// referencing them remain valid
 fn detach_all(mutr: &mut blitz_dom::DocumentMutator<'_>, node_ids: &[NodeId]) {
@@ -475,6 +548,7 @@ pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) ->
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    check_insert(&ctx, context, parent_id, &node_ids)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().append_children(parent_id, &node_ids);
     Ok(JsValue::undefined())
@@ -488,6 +562,7 @@ pub(crate) fn prepend(
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    check_insert(&ctx, context, parent_id, &node_ids)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().prepend_nodes(parent_id, &node_ids);
     Ok(JsValue::undefined())
@@ -501,6 +576,7 @@ pub(crate) fn replace_children(
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    check_insert(&ctx, context, parent_id, &node_ids)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().replace_children(parent_id, &node_ids);
     Ok(JsValue::undefined())
@@ -510,6 +586,9 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    if let Some(parent_id) = parent_of(&ctx, anchor_id) {
+        check_insert(&ctx, context, parent_id, &node_ids)?;
+    }
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().before_node(anchor_id, &node_ids);
     Ok(JsValue::undefined())
@@ -519,6 +598,9 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    if let Some(parent_id) = parent_of(&ctx, anchor_id) {
+        check_insert(&ctx, context, parent_id, &node_ids)?;
+    }
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().after_node(anchor_id, &node_ids);
     Ok(JsValue::undefined())
@@ -528,6 +610,9 @@ fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
+    if let Some(parent_id) = parent_of(&ctx, anchor_id) {
+        check_insert(&ctx, context, parent_id, &node_ids)?;
+    }
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().replace_with_nodes(anchor_id, &node_ids);
     Ok(JsValue::undefined())

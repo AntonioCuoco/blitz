@@ -71,6 +71,8 @@ pub(crate) struct ScriptRuntime {
     pub context: Context,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
+    /// The job queue, with its drain budget (see [`crate::jobs`])
+    jobs: Rc<crate::jobs::BudgetJobExecutor>,
 }
 
 impl ScriptRuntime {
@@ -92,7 +94,9 @@ impl ScriptRuntime {
         // Share the runtime's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
         let clock = ctx.state.borrow().clock.clone();
+        let jobs = Rc::new(crate::jobs::BudgetJobExecutor::new());
         let mut context = Context::builder()
+            .job_executor(jobs.clone())
             .module_loader(module_loader.clone())
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
             .build()
@@ -132,6 +136,7 @@ impl ScriptRuntime {
             context,
             ctx,
             module_loader,
+            jobs,
         };
 
         // Install JavaScript APIs after the native bindings.
@@ -152,7 +157,9 @@ impl ScriptRuntime {
     /// the thrown error), then drain the microtask queue. Errors are returned,
     /// not recorded as uncaught.
     pub fn eval_value(&mut self, code: &str) -> Result<String, String> {
-        let result = match self.context.eval(Source::from_bytes(code)) {
+        let evaluated = crate::limits::check_source(code)
+            .and_then(|()| self.context.eval(Source::from_bytes(code)));
+        let result = match evaluated {
             Ok(value) => Ok(value.display().to_string()),
             Err(error) => Err(match error.try_native(&mut self.context) {
                 Ok(native) => native.to_string(),
@@ -164,7 +171,9 @@ impl ScriptRuntime {
     }
 
     fn eval_internal(&mut self, code: &str, description: &str) {
-        if let Err(error) = self.context.eval(Source::from_bytes(code)) {
+        let evaluated = crate::limits::check_source(code)
+            .and_then(|()| self.context.eval(Source::from_bytes(code)));
+        if let Err(error) = evaluated {
             report_js_error(&self.ctx, &mut self.context, description, &error);
         }
     }
@@ -178,6 +187,14 @@ impl ScriptRuntime {
         const MAX_ROUNDS: usize = 64;
         for _ in 0..MAX_ROUNDS {
             if let Err(error) = self.context.run_jobs() {
+                report_js_error(&self.ctx, &mut self.context, description, &error);
+            }
+            if self.jobs.take_tripped() {
+                let error = boa_engine::JsError::from_opaque(boa_engine::JsValue::from(
+                    boa_engine::js_string!(
+                        "promise callbacks kept queueing more promise callbacks for too long: the pending ones were dropped"
+                    ),
+                ));
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }
             if !self.process_mutations() {

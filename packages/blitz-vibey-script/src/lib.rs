@@ -35,6 +35,8 @@ mod dom;
 mod event_handler;
 mod fetch;
 mod inner_text;
+mod jobs;
+mod limits;
 mod network;
 mod runtime;
 mod state;

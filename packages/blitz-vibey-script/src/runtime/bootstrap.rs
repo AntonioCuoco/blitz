@@ -50,10 +50,24 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "
 ",
     include_str!("bootstrap/intl.js"),
+    "
+",
+    include_str!("bootstrap/limits.js"),
     "})();\n",
 );
 
 pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &mut Context) {
+    register_global_fn(context, "__blitz_json_depth", 1, |_, args, context| {
+        let text = args
+            .first()
+            .cloned()
+            .unwrap_or_default()
+            .to_string(context)?
+            .to_std_string_lossy();
+        Ok(JsValue::from(
+            crate::limits::nesting_depth(&text, false) as u32
+        ))
+    });
     register_global_fn(
         context,
         "__blitz_parse_search_params",
