@@ -108,7 +108,7 @@ fn settle(doc: &mut ScriptDocument) {
         let busy = doc.network_requests_in_flight() > 0
             || doc
                 .next_timer_deadline()
-                .is_some_and(|deadline| deadline < Instant::now() + Duration::from_millis(100));
+                .is_some_and(|deadline| deadline < doc.clock_now() + Duration::from_millis(100));
         if !busy {
             break;
         }

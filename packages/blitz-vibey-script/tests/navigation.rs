@@ -60,6 +60,7 @@ fn click(doc: &mut ScriptDocument, selector: &str) {
                 .unwrap()
                 .synthetic_click_event(Modifiers::empty()),
             EventDispatchSource::UserAgent,
+            inner.frame_time(),
         )
     };
     doc.dispatch_dom_event(event);
@@ -127,7 +128,7 @@ fn enter_in_a_field_submits_through_the_default_button() {
     );
     doc.poll(None);
     // Text fields get their editor when the document is resolved
-    doc.inner_mut().resolve(0.0);
+    doc.inner_mut().resolve_at_time_origin();
     let pw = doc.inner().query_selector("#pw").unwrap().unwrap();
     let enter = BlitzKeyEvent {
         key: Key::Named(NamedKey::Enter),
@@ -139,10 +140,12 @@ fn enter_in_a_field_submits_through_the_default_button() {
         state: KeyState::Pressed,
         text: Some("\r".into()),
     };
+    let now = doc.inner().frame_time();
     doc.dispatch_dom_event(DomEvent::new(
         pw,
         DomEventData::KeyDown(enter),
         EventDispatchSource::Input,
+        now,
     ));
     doc.poll(None);
     assert_eq!(doc.take_js_errors(), Vec::<String>::new());

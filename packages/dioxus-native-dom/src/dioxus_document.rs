@@ -328,6 +328,7 @@ impl EventHandler for DioxusEventHandler<'_> {
             | DomEventData::MouseOver(mevent)
             | DomEventData::MouseOut(mevent)
             | DomEventData::Click(mevent)
+            | DomEventData::AuxClick(mevent)
             | DomEventData::ContextMenu(mevent)
             | DomEventData::DoubleClick(mevent) => {
                 Some(wrap_event_data(NativePointerData(mevent.clone())))
@@ -738,7 +739,7 @@ mod tests {
         let mut doc = DioxusDocument::new(VirtualDom::new(app), config);
         doc.initial_build();
         poll_until_idle(&mut doc);
-        doc.inner.borrow_mut().resolve(0.0);
+        doc.inner.borrow_mut().resolve_at_frame_time();
 
         assert!(doc.inner.borrow().get_focussed_node_id().is_some());
         assert!(shell_provider.0.load(Ordering::SeqCst));

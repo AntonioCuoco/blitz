@@ -236,7 +236,7 @@ pub(super) fn get_selection_start(
     let node_id = this_node_id(this)?;
     let mut doc = ctx.doc.borrow_mut();
     // The text editor is created during layout construction
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     Ok(match selection_utf16_range(&doc, node_id) {
         Some((start, _)) => JsValue::from(start as u32),
         None => JsValue::null(),
@@ -252,7 +252,7 @@ pub(super) fn get_selection_end(
     let node_id = this_node_id(this)?;
     let mut doc = ctx.doc.borrow_mut();
     // The text editor is created during layout construction
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     Ok(match selection_utf16_range(&doc, node_id) {
         Some((_, end)) => JsValue::from(end as u32),
         None => JsValue::null(),
@@ -272,7 +272,7 @@ pub(super) fn set_selection_start(
         .to_number(context)?
         .max(0.0) as usize;
     let mut doc = ctx.doc.borrow_mut();
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     if let Some((_, end)) = selection_utf16_range(&doc, node_id) {
         set_selection_utf16_range(&mut doc, node_id, start, end.max(start));
     }
@@ -292,7 +292,7 @@ pub(super) fn set_selection_end(
         .to_number(context)?
         .max(0.0) as usize;
     let mut doc = ctx.doc.borrow_mut();
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     if let Some((start, _)) = selection_utf16_range(&doc, node_id) {
         set_selection_utf16_range(&mut doc, node_id, start.min(end), end);
     }
@@ -317,7 +317,7 @@ pub(super) fn set_selection_range(
         .to_number(context)?
         .max(0.0) as usize;
     let mut doc = ctx.doc.borrow_mut();
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     set_selection_utf16_range(&mut doc, node_id, start, end);
     Ok(JsValue::undefined())
 }

@@ -5,6 +5,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::{
     SmolStr,
     events::{BlitzInputEvent, BlitzKeyEvent, BlitzSubmitEvent, DomEventData},
+    time::Timestamp,
 };
 use keyboard_types::{Key, Modifiers, NamedKey};
 use markup5ever::local_name;
@@ -18,14 +19,15 @@ pub(crate) fn handle_key_or_input_event(
     doc: &mut BaseDocument,
     target: NodeId,
     event: KeyboardOrTextInputEvent,
+    timestamp: Timestamp,
 ) {
     if let KeyboardOrTextInputEvent::KeyPress(event) = &event {
         if event.key == Key::Named(NamedKey::Tab) {
             let backwards = event.modifiers.contains(Modifiers::SHIFT);
             if backwards {
-                doc.focus_prev_node();
+                doc.focus_prev_node_at(timestamp);
             } else {
-                doc.focus_next_node();
+                doc.focus_next_node_at(timestamp);
             }
             return;
         }
@@ -84,7 +86,7 @@ pub(crate) fn handle_key_or_input_event(
             };
 
             if let Some(generated_event) = generated_event {
-                doc.apply_generated_text_input_event(node_id, generated_event);
+                doc.apply_generated_text_input_event(node_id, generated_event, timestamp);
             }
         }
     }
@@ -95,6 +97,7 @@ impl BaseDocument {
         &mut self,
         node_id: NodeId,
         event: GeneratedTextInputEvent,
+        timestamp: Timestamp,
     ) {
         let node = &mut self.nodes[node_id];
         let element_data = node
@@ -107,14 +110,18 @@ impl BaseDocument {
         match event {
             GeneratedTextInputEvent::Input => {
                 let value = input_data.editor.raw_text().to_string();
-                self.queue_ua_event(node_id, DomEventData::Input(BlitzInputEvent { value }));
+                self.queue_ua_event(
+                    node_id,
+                    DomEventData::Input(BlitzInputEvent { value }),
+                    timestamp,
+                );
                 self.shell_provider.request_redraw();
             }
             GeneratedTextInputEvent::Select | GeneratedTextInputEvent::PreEditChange => {
                 self.shell_provider.request_redraw();
             }
             GeneratedTextInputEvent::Submit => {
-                implicit_form_submission(self, node_id);
+                implicit_form_submission(self, node_id, timestamp);
             }
         }
     }
@@ -128,7 +135,7 @@ impl BaseDocument {
 /// if it has no more than one
 /// [field that blocks implicit submission](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission).
 /// Either way scripts see a cancelable `submit` event first.
-fn implicit_form_submission(doc: &mut BaseDocument, text_target: NodeId) {
+fn implicit_form_submission(doc: &mut BaseDocument, text_target: NodeId, timestamp: Timestamp) {
     let Some(&form_owner_id) = doc.controls_to_form.get(&text_target) else {
         return;
     };
@@ -189,5 +196,6 @@ fn implicit_form_submission(doc: &mut BaseDocument, text_target: NodeId) {
     doc.queue_ua_event(
         form_owner_id,
         DomEventData::Submit(BlitzSubmitEvent { submitter }),
+        timestamp,
     );
 }

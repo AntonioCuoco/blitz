@@ -1,8 +1,9 @@
 //! Timer bindings and delivery of due callbacks.
 
+use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
-use web_time::{Duration, Instant};
+use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
@@ -11,7 +12,7 @@ impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
     /// (or now, if `<link>` `load` events, a rendering update or network
     /// responses are due)
-    pub fn next_timer_deadline(&self) -> Option<Instant> {
+    pub fn next_timer_deadline(&self) -> Option<Timestamp> {
         let state = self.ctx.state.borrow();
         if !state.pending_link_loads.is_empty()
             || state.rendering.update_due()

@@ -45,10 +45,9 @@ impl ReadyState {
     }
 }
 
-/// The document's time origin, against which `performance.now()` is measured
+/// The document's time origin as wall-clock time (`performance.now()` is
+/// measured from the document's own [`time_origin`](blitz_dom::BaseDocument::time_origin))
 pub(crate) struct TimeOrigin {
-    /// The origin on the document clock
-    pub instant: web_time::Instant,
     /// The origin in milliseconds since the Unix epoch (`performance.timeOrigin`)
     pub unix_millis: f64,
 }
@@ -59,10 +58,7 @@ impl Default for TimeOrigin {
             .duration_since(web_time::UNIX_EPOCH)
             .map(|duration| duration.as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        Self {
-            instant: web_time::Instant::now(),
-            unix_millis,
-        }
+        Self { unix_millis }
     }
 }
 
@@ -216,9 +212,15 @@ pub(crate) struct DomCtx {
 
 impl DomCtx {
     pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
+        // Start the script clock at the document's frame time, so that timers and `Date`
+        // run on the same timeline as the document's animations
+        let state = RuntimeState {
+            clock: ScriptClock::new(doc.borrow().frame_time()),
+            ..Default::default()
+        };
         Self {
             doc,
-            state: Rc::new(RefCell::new(RuntimeState::default())),
+            state: Rc::new(RefCell::new(state)),
         }
     }
 }

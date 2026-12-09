@@ -178,7 +178,7 @@ pub(super) fn window_scroll_to(
     let parsed = crate::dom::element::parse_scroll_to_args(args, context)?;
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     let Some(root_id) = doc.try_root_element().map(|root| root.id) else {
         return Ok(JsValue::undefined());
     };
@@ -200,7 +200,7 @@ pub(super) fn window_scroll_by(
     let parsed = crate::dom::element::parse_scroll_to_args(args, context)?;
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     let Some(root_id) = doc.try_root_element().map(|root| root.id) else {
         return Ok(JsValue::undefined());
     };
@@ -237,11 +237,8 @@ pub(super) fn performance_now(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let state = ctx.state.borrow();
-    let elapsed = state
-        .clock
-        .now()
-        .saturating_duration_since(state.time_origin.instant);
+    let now = ctx.state.borrow().clock.now();
+    let elapsed = now - ctx.doc.borrow().time_origin();
     Ok(JsValue::from(elapsed.as_secs_f64() * 1000.0))
 }
 
