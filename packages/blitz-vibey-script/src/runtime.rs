@@ -97,6 +97,7 @@ impl ScriptRuntime {
         let jobs = Rc::new(crate::jobs::BudgetJobExecutor::new());
         let mut context = Context::builder()
             .job_executor(jobs.clone())
+            .host_hooks(Rc::new(crate::limits::PageHooks))
             .module_loader(module_loader.clone())
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
             .build()

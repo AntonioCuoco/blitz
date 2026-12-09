@@ -54,6 +54,10 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// The document's quirks mode.
     pub quirks_mode: Cell<QuirksMode>,
     pub is_xml: bool,
+
+    /// The depth of nodes appended by the parser, so that the depth cap (see
+    /// [`MAX_PARSER_DEPTH`]) costs O(1) per element instead of a walk to the root.
+    depths: RefCell<std::collections::HashMap<NodeId, usize>>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -86,6 +90,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
+            depths: RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -240,15 +245,20 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
                 // MAX_PARSER_DEPTH, elements are attached to the parent's parent.
                 // Style, layout and paint recurse along the tree, so an
                 // unbounded depth (`<div>` x 20000) would overflow the stack.
-                let parent = {
+                let (parent, parent_depth) = {
                     let mutr = self.mutr();
+                    let mut depths = self.depths.borrow_mut();
+                    let parent_depth = *depths
+                        .entry(*parent_id)
+                        .or_insert_with(|| depth(&mutr, *parent_id));
                     match mutr.parent_id(*parent_id) {
-                        Some(grandparent) if depth(&mutr, *parent_id) >= MAX_PARSER_DEPTH => {
-                            grandparent
+                        Some(grandparent) if parent_depth >= MAX_PARSER_DEPTH => {
+                            (grandparent, parent_depth - 1)
                         }
-                        _ => *parent_id,
+                        _ => (*parent_id, parent_depth),
                     }
                 };
+                self.depths.borrow_mut().insert(id, parent_depth + 1);
                 self.mutr().append_children(parent, &[id])
             }
             // If content to append is text, first attempt to append it to the last child of parent.

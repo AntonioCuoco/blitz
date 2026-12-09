@@ -8,7 +8,9 @@
 //! strings, template literals and comments (regular expression literals are not
 //! recognised; the limit is far above anything real code needs).
 
-use boa_engine::{JsError, JsNativeError};
+use boa_engine::context::HostHooks;
+use boa_engine::realm::Realm;
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString};
 
 /// The deepest bracket nesting accepted in scripts and JSON.
 pub(crate) const MAX_NESTING: usize = 1000;
@@ -21,6 +23,28 @@ pub(crate) fn check_source(code: &str) -> Result<(), JsError> {
             .into());
     }
     Ok(())
+}
+
+/// Host hooks that apply [`check_source`] to code compiled at runtime from
+/// strings: `eval(…)`, `new Function(…)` and `setTimeout("…")`. Without them a
+/// page could hand Boa's recursive parser deeply nested code through `eval`.
+pub(crate) struct PageHooks;
+
+impl HostHooks for PageHooks {
+    fn ensure_can_compile_strings(
+        &self,
+        _realm: Realm,
+        parameters: &[JsString],
+        body: &JsString,
+        _direct: bool,
+        _context: &mut Context,
+    ) -> JsResult<()> {
+        check_source(&body.to_std_string_lossy())?;
+        for parameter in parameters {
+            check_source(&parameter.to_std_string_lossy())?;
+        }
+        Ok(())
+    }
 }
 
 /// The deepest nesting of `(`, `[` and `{` in `text`. With `js`, also skips
@@ -109,6 +133,20 @@ mod tests {
         // JSON: only double quotes are strings.
         assert_eq!(nesting_depth(r#"{"a": ["((", {"b": 1}]}"#, false), 3);
         assert_eq!(nesting_depth("['((((']", false), 5);
+    }
+
+    #[test]
+    fn eval_and_function_are_checked_too() {
+        let mut context = boa_engine::Context::builder()
+            .host_hooks(std::rc::Rc::new(PageHooks))
+            .build()
+            .unwrap();
+        let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        for code in [format!("eval({deep:?})"), format!("new Function({deep:?})"), format!("(0, eval)({deep:?})")] {
+            let err = context.eval(boa_engine::Source::from_bytes(&code)).unwrap_err();
+            assert!(err.to_string().contains("nested"), "{err}");
+        }
+        assert_eq!(context.eval(boa_engine::Source::from_bytes("eval('((2))')")).unwrap().as_number(), Some(2.0));
     }
 
     #[test]
