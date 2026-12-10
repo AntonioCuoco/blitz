@@ -1194,6 +1194,7 @@ dependencies = [
  "boa_gc",
  "boa_runtime",
  "data-url",
+ "flate2",
  "getrandom 0.4.4",
  "keyboard-types",
  "log",

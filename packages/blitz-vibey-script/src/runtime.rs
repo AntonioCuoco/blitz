@@ -19,6 +19,7 @@ use events::report_js_error;
 use modules::BlitzModuleLoader;
 
 mod bootstrap;
+mod compression;
 mod css;
 mod events;
 mod fetch;

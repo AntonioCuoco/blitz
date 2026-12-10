@@ -1,0 +1,5 @@
+# Boa in debug uses a lot of stack, and the JS bootstrap of blitz-vibey-script
+# is large: some tests need a bit more than the 2 MB test threads get by
+# default on Windows. Iris runs the engine on a 64 MB thread, like this.
+[env]
+RUST_MIN_STACK = "8388608"

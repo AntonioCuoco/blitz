@@ -43,6 +43,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/dom_extras.js"),
     "
 ",
+    include_str!("bootstrap/streams.js"),
+    "
+",
     include_str!("bootstrap/network.js"),
     "
 ",
@@ -180,6 +183,9 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         rendering::observe_layout,
     );
     register_global_fn(context, "__blitz_random_bytes", 1, rendering::random_bytes);
+    // `CompressionStream` / `DecompressionStream` (streams.js)
+    register_global_fn(context, "__blitz_compress", 2, super::compression::compress);
+    register_global_fn(context, "__blitz_decompress", 2, super::compression::decompress);
 
     // `MutationObserver` (see the bootstrap): opt in to mutation delivery
     register_global_fn(

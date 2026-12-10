@@ -11,6 +11,22 @@
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
         const blobBytes = globalThis.__blitz_blob_bytes;
+        const streamDisturbed = globalThis.__blitz_stream_disturbed ?? (() => false);
+        delete globalThis.__blitz_stream_disturbed;
+        const isStream = (value) => typeof ReadableStream === "function" && value instanceof ReadableStream;
+        // All the chunks of a stream, as one Uint8Array.
+        const readAllBytes = (stream) => {
+            const reader = stream.getReader();
+            const parts = [];
+            const next = () => reader.read().then(({ value, done }) => {
+                if (done) return concatBytes(parts);
+                if (value instanceof ArrayBuffer) parts.push(new Uint8Array(value));
+                else if (ArrayBuffer.isView(value)) parts.push(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+                else throw new TypeError("Body stream chunks must be Uint8Array");
+                return next();
+            });
+            return next();
+        };
 
         // Requests waiting for `__blitz_net_complete`, by id
         const pending = new Map();
@@ -99,6 +115,8 @@
         // A body init as `[bytes, contentType]` (both may be null)
         const extractBody = (body) => {
             if (body === null || body === undefined) return [null, null];
+            // A third element: the body is a stream, read when consumed.
+            if (isStream(body)) return [null, null, body];
             if (typeof body === "string") return [encoder.encode(body), "text/plain;charset=UTF-8"];
             if (body instanceof URLSearchParams) {
                 return [encoder.encode(body.toString()), "application/x-www-form-urlencoded;charset=UTF-8"];
@@ -340,22 +358,31 @@
             if (!state) throw new TypeError("Illegal invocation");
             return state;
         };
+        const isBodyUsed = (state) => state.bodyUsed || Boolean(state.stream && streamDisturbed(state.stream));
         const consumeBody = (object) => {
             const state = stateOf(object);
-            if (state.bodyUsed) return Promise.reject(new TypeError("Body has already been consumed."));
+            if (isBodyUsed(state)) return Promise.reject(new TypeError("Body has already been consumed."));
+            if (state.stream) {
+                if (state.stream.locked) return Promise.reject(new TypeError("Body stream is locked."));
+                return readAllBytes(state.stream);
+            }
             state.bodyUsed = true;
             return Promise.resolve(state.bytes ?? new Uint8Array(0));
         };
+        // `body`: the same stream every time, made on first use.
         const bodyStream = (state) => {
-            if (state.bytes === null) return null;
+            if (state.stream) return state.stream;
+            if (state.bytes === null || state.bytes === undefined) return null;
             if (typeof ReadableStream === "function") {
-                return new ReadableStream({
+                const bytes = state.bytes;
+                state.stream = new ReadableStream({
+                    type: "bytes",
                     start(controller) {
-                        state.bodyUsed = true;
-                        controller.enqueue(state.bytes);
+                        if (bytes.length) controller.enqueue(bytes.slice());
                         controller.close();
                     },
                 });
+                return state.stream;
             }
             // A minimal stream: one chunk with the whole body
             return {
@@ -388,7 +415,7 @@
                 return bodyStream(stateOf(this));
             },
             get bodyUsed() {
-                return stateOf(this).bodyUsed;
+                return isBodyUsed(stateOf(this));
             },
             arrayBuffer() {
                 return consumeBody(this).then((bytes) => bytes.slice().buffer);
@@ -453,22 +480,26 @@
                 const method = options.method !== undefined ? normalizeMethod(options.method) : source ? source.method : "GET";
                 const headers = new Headers(options.headers ?? source?.headers);
                 let bytes = null;
+                let requestStream = null;
                 if (options.body !== undefined && options.body !== null) {
                     if (method === "GET" || method === "HEAD") {
                         throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
                     }
-                    const [body, contentType] = extractBody(options.body);
+                    const [body, contentType, stream] = extractBody(options.body);
                     bytes = body;
+                    requestStream = stream ?? null;
                     if (contentType !== null && !headers.has("content-type")) headers.set("content-type", contentType);
                 } else if (source && options.body === undefined) {
                     if (source.bodyUsed) throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
                     bytes = source.bytes;
+                    requestStream = source.stream ?? null;
                 }
                 internals.set(this, {
                     url,
                     method,
                     headers,
                     bytes,
+                    stream: requestStream,
                     bodyUsed: false,
                     signal: options.signal ?? source?.signal ?? new AbortController().signal,
                     mode: options.mode ?? source?.mode ?? "cors",
@@ -495,7 +526,7 @@
             get keepalive() { return stateOf(this).keepalive; }
             get destination() { return ""; }
             clone() {
-                if (stateOf(this).bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
+                if (isBodyUsed(stateOf(this))) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
                 return new Request(this);
             }
         }
@@ -511,8 +542,8 @@
                     throw new RangeError(`Failed to construct 'Response': The status provided (${status}) is outside the range [200, 599].`);
                 }
                 const headers = new Headers(options.headers);
-                const [bytes, contentType] = extractBody(body);
-                if (bytes !== null && nullBodyStatuses.includes(status)) {
+                const [bytes, contentType, stream] = extractBody(body);
+                if ((bytes !== null || stream) && nullBodyStatuses.includes(status)) {
                     throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
                 }
                 if (contentType !== null && !headers.has("content-type")) headers.set("content-type", contentType);
@@ -521,6 +552,7 @@
                     statusText: options.statusText === undefined ? "" : String(options.statusText),
                     headers,
                     bytes,
+                    stream: stream ?? null,
                     bodyUsed: false,
                     url: "",
                     type: "default",
@@ -539,9 +571,11 @@
             get redirected() { return stateOf(this).redirected; }
             clone() {
                 const state = stateOf(this);
-                if (state.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+                if (isBodyUsed(state)) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
                 const copy = new Response(null);
-                internals.set(copy, { ...state, headers: new Headers(state.headers) });
+                let stream = null;
+                if (state.stream) [state.stream, stream] = state.stream.tee();
+                internals.set(copy, { ...state, stream, headers: new Headers(state.headers) });
                 return copy;
             }
             static error() {
@@ -607,7 +641,11 @@
                     settle(reject, signal.reason);
                 };
                 signal.addEventListener("abort", onAbort);
-                runRequest(request, handle).then(
+                // A streamed request body is read whole first.
+                const body = request.stream
+                    ? readAllBytes(request.stream).then((bytes) => { request.bytes = bytes; request.stream = null; })
+                    : Promise.resolve();
+                body.then(() => runRequest(request, handle)).then(
                     (raw) => settle(resolve, responseFrom(raw, request)),
                     (error) => settle(reject, error),
                 );

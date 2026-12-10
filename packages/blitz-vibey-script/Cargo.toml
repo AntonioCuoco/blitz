@@ -42,6 +42,8 @@ serde_json = { workspace = true }
 data-url = { workspace = true }
 # Randomness for `crypto.getRandomValues` / `crypto.randomUUID`
 getrandom = "0.4"
+# `CompressionStream` / `DecompressionStream` (gzip, deflate, deflate-raw)
+flate2 = "1"
 web-time = { workspace = true }
 tracing = { workspace = true, optional = true }
 
