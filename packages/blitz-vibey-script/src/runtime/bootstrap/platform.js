@@ -596,6 +596,21 @@
         defineGlobal(name, ctor);
     }
 
+    // btoa/atob convert their argument to a string first (btoa(new
+    // Uint32Array(5)) is valid: Vercel makes session ids this way); the
+    // boa_runtime versions accepted strings only.
+    for (const name of ["btoa", "atob"]) {
+        const native = globalThis[name];
+        if (typeof native !== "function") continue;
+        const wrapped = {
+            [name](data) {
+                if (arguments.length === 0) throw new TypeError(`Failed to execute '${name}' on 'Window': 1 argument required, but only 0 present.`);
+                return native(String(data));
+            },
+        }[name];
+        Object.defineProperty(globalThis, name, { value: wrapped, writable: true, configurable: true, enumerable: true });
+    }
+
     // console.error/warn with an Error also print its stack, as browser
     // consoles do (sites such as React report caught errors this way).
     if (globalThis.console) {

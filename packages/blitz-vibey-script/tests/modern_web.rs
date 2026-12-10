@@ -341,3 +341,9 @@ fn inserted_inline_scripts_run_at_once() {
         "\"true,saf,\""
     );
 }
+
+#[test]
+fn btoa_converts_its_argument() {
+    let mut d = doc("<p>x</p>");
+    assert_eq!(eval(&mut d, "[btoa(new Uint32Array([1, 2])) === btoa('1,2'), btoa(12), atob(btoa(null))].join()"), "\"true,MTI=,null\"");
+}
