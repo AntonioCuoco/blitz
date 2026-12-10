@@ -14,8 +14,35 @@
                 return { name, entryType, startTime, duration };
             },
         });
+        // Legacy Navigation Timing (`performance.timing`): absolute times, filled
+        // in as the page loads. Their names are also valid marks for `measure`
+        // (`performance.measure("x", "navigationStart")`).
+        const legacyNames = [
+            "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd",
+            "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+            "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading",
+            "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
+            "loadEventStart", "loadEventEnd",
+        ];
+        const timing = {};
+        for (const name of legacyNames) timing[name] = 0;
+        for (const name of ["navigationStart", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart",
+            "connectEnd", "requestStart", "responseStart", "responseEnd", "domLoading"]) {
+            timing[name] = Math.round(timeOrigin);
+        }
+        const stamp = (...names) => {
+            const now = Math.round(timeOrigin + __blitz_performance_now());
+            for (const name of names) timing[name] = now;
+        };
+        document.addEventListener("DOMContentLoaded", () => stamp("domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd"));
+        addEventListener("load", () => stamp("domComplete", "loadEventStart", "loadEventEnd"));
         const markTime = (mark) => {
             if (typeof mark === "number") return mark;
+            if (legacyNames.includes(String(mark))) {
+                const value = timing[String(mark)];
+                if (!value) throw new DOMException(`'${mark}' is empty: the event has not happened yet.`, "InvalidAccessError");
+                return value - timeOrigin;
+            }
             const found = entries.filter((e) => e.entryType === "mark" && e.name === String(mark)).pop();
             if (!found) {
                 throw new DOMException(`The mark '${mark}' does not exist.`, "SyntaxError");
@@ -28,6 +55,20 @@
                     entries.splice(i, 1);
                 }
             }
+        };
+        // Navigation Timing level 2: the `navigation` entry (relative times).
+        const navigationEntry = () => {
+            const rel = (name) => (timing[name] ? timing[name] - timeOrigin : 0);
+            const entry = makeEntry(location.href, "navigation", 0, rel("loadEventEnd"), undefined);
+            Object.assign(entry, {
+                type: "navigate", redirectCount: 0, initiatorType: "navigation", nextHopProtocol: "http/1.1",
+                fetchStart: 0, domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, connectEnd: 0,
+                requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0,
+                domInteractive: rel("domInteractive"), domContentLoadedEventStart: rel("domContentLoadedEventStart"),
+                domContentLoadedEventEnd: rel("domContentLoadedEventEnd"), domComplete: rel("domComplete"),
+                loadEventStart: rel("loadEventStart"), loadEventEnd: rel("loadEventEnd"),
+            });
+            return entry;
         };
         const performance = {
             timeOrigin,
@@ -63,6 +104,7 @@
                 return entries.slice();
             },
             getEntriesByType(type) {
+                if (String(type) === "navigation") return [navigationEntry()];
                 return entries.filter((e) => e.entryType === String(type));
             },
             getEntriesByName(name, type) {
@@ -76,8 +118,7 @@
             },
             clearResourceTimings() {},
             setResourceTimingBufferSize() {},
-            // Legacy Navigation Timing: only the start is known
-            timing: { navigationStart: Math.round(timeOrigin) },
+            timing,
             navigation: { type: 0, redirectCount: 0 },
             toJSON() {
                 return { timeOrigin };
@@ -400,17 +441,110 @@
                 return true;
             };
         }
+        // What sites read from `navigator`, consistent with the network
+        // identity (blitz_traits::identity). Features Blitz does not have
+        // (camera, location, clipboard reading...) answer like a browser whose
+        // user said no, rather than being missing: feature detection then
+        // takes the normal "not allowed" path instead of throwing.
+        const info = __blitz_navigator_info();
+        const resolved = (value) => Promise.resolve(value);
+        const denied = (what) => Promise.reject(new DOMException(what + " is not allowed", "NotAllowedError"));
+        const listeners = { addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } };
+        const brands = Object.freeze([
+            Object.freeze({ brand: "Chromium", version: info.chromium }),
+            Object.freeze({ brand: "Not_A Brand", version: "24" }),
+        ]);
         const navigatorFields = {
-            language: "en-US",
-            languages: Object.freeze(["en-US", "en"]),
+            platform: info.platform,
+            vendor: "Google Inc.",
+            vendorSub: "",
+            product: "Gecko",
+            productSub: "20030107",
+            appCodeName: "Mozilla",
+            appName: "Netscape",
+            appVersion: info.userAgent.replace(/^Mozilla\//, ""),
             onLine: true,
-            cookieEnabled: false,
+            cookieEnabled: true,
             maxTouchPoints: 0,
+            hardwareConcurrency: info.cores,
+            deviceMemory: 8,
             webdriver: false,
             pdfViewerEnabled: false,
+            doNotTrack: null,
+            userAgentData: Object.freeze({
+                brands,
+                mobile: false,
+                platform: info.hintsPlatform,
+                getHighEntropyValues(hints) {
+                    const all = {
+                        brands, mobile: false, platform: info.hintsPlatform,
+                        architecture: "x86", bitness: "64", model: "", platformVersion: "10.0.0",
+                        uaFullVersion: info.chromium + ".0.0.0",
+                        fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.version + ".0.0.0" })),
+                        wow64: false,
+                    };
+                    const out = { brands, mobile: false, platform: info.hintsPlatform };
+                    for (const hint of hints || []) if (hint in all) out[hint] = all[hint];
+                    return resolved(out);
+                },
+                toJSON() { return { brands, mobile: false, platform: info.hintsPlatform }; },
+            }),
+            connection: Object.freeze({ effectiveType: "4g", downlink: 10, rtt: 50, saveData: false, type: "unknown", onchange: null, ...listeners }),
+            permissions: Object.freeze({
+                query(descriptor) {
+                    const name = descriptor && descriptor.name;
+                    if (!name) return Promise.reject(new TypeError("permissions.query: missing name"));
+                    return resolved({ name, state: "prompt", onchange: null, ...listeners });
+                },
+            }),
+            clipboard: Object.freeze({
+                writeText: () => resolved(undefined),
+                write: () => resolved(undefined),
+                readText: () => denied("Reading the clipboard"),
+                read: () => denied("Reading the clipboard"),
+                ...listeners,
+            }),
+            storage: Object.freeze({
+                estimate: () => resolved({ quota: 1 << 30, usage: 0 }),
+                persist: () => resolved(false),
+                persisted: () => resolved(false),
+            }),
+            mediaDevices: Object.freeze({
+                enumerateDevices: () => resolved([]),
+                getUserMedia: () => denied("Camera and microphone"),
+                getDisplayMedia: () => denied("Screen capture"),
+                ondevicechange: null,
+                ...listeners,
+            }),
+            geolocation: Object.freeze({
+                getCurrentPosition(_success, error) {
+                    if (typeof error === "function") setTimeout(() => error({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }));
+                },
+                watchPosition(_success, error) {
+                    if (typeof error === "function") setTimeout(() => error({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }));
+                    return 0;
+                },
+                clearWatch() {},
+            }),
+            sendBeacon(url, data) {
+                // Fire and forget, as browsers do (analytics on page exit).
+                try {
+                    fetch(url, { method: "POST", body: data === undefined ? null : data, keepalive: true }).catch(() => {});
+                    return true;
+                } catch (e) {
+                    return false;
+                }
+            },
+            javaEnabled: () => false,
+            vibrate: () => false,
+            registerProtocolHandler() {},
         };
         for (const [name, value] of Object.entries(navigatorFields)) {
             if (!(name in navigator)) navigator[name] = value;
+        }
+        // The embedder's languages (ScriptDocument::set_languages), read when asked.
+        for (const [name, get] of [["languages", () => Object.freeze([...__blitz_navigator_info().languages])], ["language", () => __blitz_navigator_info().languages[0]]]) {
+            if (!(name in navigator)) Object.defineProperty(navigator, name, { get, configurable: true, enumerable: true });
         }
     }
 

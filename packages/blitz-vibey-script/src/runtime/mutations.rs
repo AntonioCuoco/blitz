@@ -130,6 +130,14 @@ impl ScriptRuntime {
         // Layout observers' targets may have moved or resized
         self.ctx.state.borrow_mut().rendering.layout_dirty = true;
         queue_link_loads(&self.ctx, &records);
+        let inserted: Vec<NodeId> = records
+            .iter()
+            .filter_map(|(_, record)| match record {
+                MutationRecord::NodeInserted(NodeInserted { node_id, .. }) => Some(*node_id),
+                _ => None,
+            })
+            .collect();
+        crate::runtime::scripts::queue_inserted_scripts(&self.ctx, &inserted);
         if !self.ctx.state.borrow().deliver_mutations {
             return false;
         }

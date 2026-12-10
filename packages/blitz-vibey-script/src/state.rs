@@ -117,6 +117,16 @@ pub(crate) struct RuntimeState {
     pub outbound_messages: Vec<String>,
     /// The value exposed as `document.readyState`
     pub ready_state: ReadyState,
+    /// `<script>` elements that already ran or must never run (see
+    /// [`crate::runtime::scripts`]).
+    pub started_scripts: HashSet<NodeId>,
+    /// Inserted `<script>` elements waiting to run.
+    pub pending_scripts: Vec<NodeId>,
+    /// The classic script running now, exposed as `document.currentScript`.
+    pub current_script: Option<NodeId>,
+    /// `navigator.languages`, most preferred first (empty: `en-US`, `en`).
+    /// Set by the embedder with [`ScriptDocument::set_languages`](crate::ScriptDocument::set_languages).
+    pub languages: Vec<String>,
     /// Uncaught JavaScript errors (from script loading/evaluation, event
     /// listeners, timer callbacks and promise jobs). Drained with
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).

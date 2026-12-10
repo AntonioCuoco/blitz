@@ -53,10 +53,21 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "
 ",
     include_str!("bootstrap/limits.js"),
+    "\n",
+    include_str!("bootstrap/documents.js"),
     "})();\n",
 );
 
 pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &mut Context) {
+    register_global_fn(context, "__blitz_navigator_info", 0, navigator_info);
+    register_global_fn(context, "__blitz_current_script", 0, |_, _, context| {
+        let ctx = crate::dom::dom_ctx(context)?;
+        let current = ctx.state.borrow().current_script;
+        Ok(match current {
+            Some(id) => node_wrapper(&ctx, id, context).into(),
+            None => JsValue::null(),
+        })
+    });
     register_global_fn(context, "__blitz_json_depth", 1, |_, args, context| {
         let text = args
             .first()
@@ -94,10 +105,11 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global(context, "location", location);
 
     // `navigator`
+    // The rest of `navigator` is filled in by web_apis.js from `__blitz_navigator_info`.
     let navigator = ObjectInitializer::new(context)
         .property(
             js_string!("userAgent"),
-            js_string!("Mozilla/5.0 (compatible; Blitz)"),
+            JsString::from(blitz_traits::identity::user_agent()),
             Attribute::all(),
         )
         .build();
@@ -262,6 +274,28 @@ fn parse_search_params(_: &JsValue, args: &[JsValue], context: &mut Context) -> 
         })
         .collect::<Vec<JsValue>>();
     Ok(JsArray::from_iter(pairs, context).into())
+}
+
+/// `__blitz_navigator_info()`: the browser identity (see
+/// `blitz_traits::identity`) and the embedder's languages, for `navigator`.
+fn navigator_info(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    use blitz_traits::identity;
+    use boa_engine::object::builtins::JsArray;
+    let mut languages = crate::dom::dom_ctx(context)?.state.borrow().languages.clone();
+    if languages.is_empty() {
+        languages = vec!["en-US".into(), "en".into()];
+    }
+    let languages = JsArray::from_iter(languages.into_iter().map(|l| JsValue::from(JsString::from(l))), context);
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()) as u32;
+    let info = ObjectInitializer::new(context)
+        .property(js_string!("userAgent"), JsString::from(identity::user_agent()), Attribute::all())
+        .property(js_string!("platform"), JsString::from(identity::platform()), Attribute::all())
+        .property(js_string!("hintsPlatform"), JsString::from(identity::client_hints_platform()), Attribute::all())
+        .property(js_string!("chromium"), JsString::from(identity::CHROMIUM_VERSION), Attribute::all())
+        .property(js_string!("cores"), cores, Attribute::all())
+        .property(js_string!("languages"), languages, Attribute::all())
+        .build();
+    Ok(info.into())
 }
 
 fn register_global(context: &mut Context, name: &str, value: JsValue) {

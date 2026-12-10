@@ -85,6 +85,10 @@ pub(super) fn set_inner_html(
         mutr.remove_node(child_id);
     }
     mutr.set_inner_html(node_id, &html);
+    drop(mutr);
+    drop(doc);
+    // Scripts created by innerHTML never run (HTML spec).
+    crate::runtime::scripts::mark_started(&ctx, node_id);
     Ok(JsValue::undefined())
 }
 

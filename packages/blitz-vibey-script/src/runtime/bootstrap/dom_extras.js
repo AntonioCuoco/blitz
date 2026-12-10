@@ -403,7 +403,7 @@
         getter(documentProto, "inputEncoding", () => "UTF-8");
         getter(documentProto, "compatMode", () => "CSS1Compat");
         getter(documentProto, "contentType", () => "text/html");
-        getter(documentProto, "currentScript", () => null);
+        getter(documentProto, "currentScript", () => __blitz_current_script());
         getter(documentProto, "fullscreenElement", () => null);
         getter(documentProto, "fullscreenEnabled", () => false);
         getter(documentProto, "pictureInPictureElement", () => null);

@@ -58,6 +58,10 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// The depth of nodes appended by the parser, so that the depth cap (see
     /// [`MAX_PARSER_DEPTH`]) costs O(1) per element instead of a walk to the root.
     depths: RefCell<std::collections::HashMap<NodeId, usize>>,
+
+    /// Parsing a whole document (not `innerHTML`): its first `<base href>`
+    /// sets the document's base URL. `None` once a `<base>` has been seen.
+    base_pending: Cell<Option<bool>>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -91,6 +95,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
             depths: RefCell::new(std::collections::HashMap::new()),
+            base_pending: Cell::new(Some(false)),
         }
     }
 
@@ -122,6 +127,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             // Parse as HTML
             let mut sink = DocumentHtmlParser::new(mutr);
             sink.is_xml = false;
+            sink.base_pending.set(Some(true));
             let opts = ParseOpts {
                 tokenizer: TokenizerOpts::default(),
                 tree_builder: TreeBuilderOpts {
@@ -226,6 +232,18 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         attrs: Vec<html5ever::Attribute>,
         _flags: ElementFlags,
     ) -> Self::Handle {
+        // The first `<base href>` of a document sets its base URL, before the
+        // stylesheets, images and scripts after it are resolved (HTML spec).
+        if self.base_pending.get() == Some(true)
+            && name.local == html5ever::local_name!("base")
+            && let Some(href) = attrs.iter().find(|a| a.name.local == html5ever::local_name!("href"))
+        {
+            self.base_pending.set(None);
+            let mut mutr = self.mutr();
+            if let Ok(url) = mutr.doc.base_url().join(href.value.trim()) {
+                mutr.doc.set_base_url(url.as_str());
+            }
+        }
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
         self.mutr().create_element(name, attrs)
     }

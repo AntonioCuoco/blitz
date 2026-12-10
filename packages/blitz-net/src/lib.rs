@@ -18,7 +18,27 @@ use http_cache_reqwest::{
     CACacheManager, Cache, CacheMode, CacheOptions, HttpCache, HttpCacheOptions,
 };
 
-const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:60.0) Gecko/20100101 Firefox/81.0";
+/// Headers every request carries unless the caller set them: the browser
+/// identity (see [`blitz_traits::identity`]) and the defaults browsers send.
+fn default_headers(accept_language: &str) -> reqwest::header::HeaderMap {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    let mut set = |name: &'static str, value: String| {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    };
+    set("user-agent", blitz_traits::identity::user_agent());
+    set("accept", "*/*".into());
+    set("accept-language", accept_language.into());
+    set("sec-ch-ua", blitz_traits::identity::client_hints_brands());
+    set("sec-ch-ua-mobile", "?0".into());
+    set("sec-ch-ua-platform", format!("\"{}\"", blitz_traits::identity::client_hints_platform()));
+    headers
+}
+
+/// The `Accept-Language` sent when the embedder does not choose one.
+pub const DEFAULT_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 
 /// Matches real browsers' per-origin cap of 6.
 const PER_HOST_MAX_CONCURRENT: usize = 6;
@@ -84,7 +104,14 @@ pub struct Provider {
 }
 impl Provider {
     pub fn new(waker: Option<Arc<dyn NetWaker>>) -> Self {
-        let builder = reqwest::Client::builder();
+        Self::with_accept_language(waker, DEFAULT_ACCEPT_LANGUAGE)
+    }
+
+    /// A provider whose requests ask for content in `accept_language` (an
+    /// `Accept-Language` value, e.g. `"it-IT,it;q=0.9,en;q=0.8"`).
+    pub fn with_accept_language(waker: Option<Arc<dyn NetWaker>>, accept_language: &str) -> Self {
+        // Applied by reqwest to every request that does not set them itself.
+        let builder = reqwest::Client::builder().default_headers(default_headers(accept_language));
         #[cfg(feature = "cookies")]
         let builder = builder.cookie_store(true);
         let client = builder.build().unwrap();
@@ -198,8 +225,7 @@ impl Provider {
 
         let mut req = client
             .request(request.method, request.url)
-            .headers(request.headers)
-            .header("User-Agent", USER_AGENT);
+            .headers(request.headers);
 
         if let Some(content_type) = request.content_type.as_ref() {
             req = req.header("Content-Type", content_type);
@@ -270,13 +296,9 @@ impl Provider {
                     .await
                     .expect("per-host semaphore was closed");
 
-                let has_user_agent = request.headers.contains_key("user-agent");
                 let mut req = client
                     .request(request.method, request.url)
                     .headers(request.headers);
-                if !has_user_agent {
-                    req = req.header("User-Agent", USER_AGENT);
-                }
                 if let Some(content_type) = request.content_type.as_ref() {
                     req = req.header("Content-Type", content_type);
                 }

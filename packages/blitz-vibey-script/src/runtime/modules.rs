@@ -173,7 +173,35 @@ impl ScriptRuntime {
             self.module_loader.insert(url.clone(), module.clone());
         }
 
-        let promise = module.load_link_evaluate(&mut self.context);
+        // Load, link and evaluate step by step rather than with Boa's
+        // `load_link_evaluate`, which chains the steps with `JsPromise::then`
+        // and panics ("`then` cannot fail for a native `JsPromise`") when the
+        // page has replaced `Promise` (polyfills such as core-js do).
+        let loaded = module.load(&mut self.context);
+        self.run_jobs(&description);
+        match loaded.state() {
+            PromiseState::Fulfilled(_) => {}
+            PromiseState::Rejected(reason) => {
+                report_js_error(&self.ctx, &mut self.context, &description, &JsError::from_opaque(reason));
+                return;
+            }
+            PromiseState::Pending => {
+                let error = JsError::from_opaque(boa_engine::js_string!("module dependencies did not finish loading").into());
+                report_js_error(&self.ctx, &mut self.context, &description, &error);
+                return;
+            }
+        }
+        if let Err(error) = module.link(&mut self.context) {
+            report_js_error(&self.ctx, &mut self.context, &description, &error);
+            return;
+        }
+        let promise = match module.evaluate(&mut self.context) {
+            Ok(promise) => promise,
+            Err(error) => {
+                report_js_error(&self.ctx, &mut self.context, &description, &error);
+                return;
+            }
+        };
         self.run_jobs(&description);
         if let PromiseState::Rejected(reason) = promise.state() {
             report_js_error(

@@ -19,9 +19,24 @@ use crate::state::{DomCtx, Listener};
 pub(super) fn report_js_error(ctx: &DomCtx, context: &mut Context, what: &str, error: &JsError) {
     #[cfg(feature = "tracing")]
     tracing::error!("Uncaught JS error in {what}: {error}");
+    // The first frames of the JS stack, when the error has one: Boa's message
+    // alone only gives the outermost position, which for errors thrown deep in
+    // a framework (Vue's scheduler, React's commit) says little.
+    let stack = error
+        .clone()
+        .into_opaque(context)
+        .ok()
+        .and_then(|value| value.as_object())
+        .and_then(|obj| obj.get(js_string!("stack"), context).ok())
+        .and_then(|stack| stack.as_string().map(|s| s.to_std_string_lossy()))
+        .map(|stack| {
+            let frames: Vec<&str> = stack.lines().map(str::trim).filter(|l| l.starts_with("at ")).take(4).collect();
+            if frames.is_empty() { String::new() } else { format!(" [{}]", frames.join(" < ")) }
+        })
+        .unwrap_or_default();
     let already_dispatching = {
         let mut state = ctx.state.borrow_mut();
-        state.record_error(format!("Uncaught JS error in {what}: {error}"));
+        state.record_error(format!("Uncaught JS error in {what}: {error}{stack}"));
         std::mem::replace(&mut state.dispatching_error_event, true)
     };
     if already_dispatching {
@@ -202,7 +217,7 @@ impl ScriptRuntime {
 
     /// Dispatch an event named `name` along `chain`, using `make_event` to lazily
     /// construct the JS event object. Returns `true` if any listener was invoked.
-    fn dispatch_event_inner(
+    pub(super) fn dispatch_event_inner(
         &mut self,
         chain: &[NodeId],
         name: &str,

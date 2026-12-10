@@ -17,6 +17,43 @@
     const documentProto = Object.getPrototypeOf(document);
     const nodeProto = Object.getPrototypeOf(documentProto);
     globalThis.Node = makeInterface("Node", nodeProto);
+    // `Object.prototype.toString` names for the other nodes (elements have
+    // their own below) and for the window.
+    Object.defineProperty(nodeProto, Symbol.toStringTag, {
+        configurable: true,
+        get() {
+            switch (this && this.nodeType) {
+                case 3: return "Text";
+                case 4: return "CDATASection";
+                case 7: return "ProcessingInstruction";
+                case 8: return "Comment";
+                case 9: return "HTMLDocument";
+                case 10: return "DocumentType";
+                case 11: return "DocumentFragment";
+                default: return "Node";
+            }
+        },
+    });
+    if (!Object.prototype.hasOwnProperty.call(globalThis, Symbol.toStringTag)) {
+        Object.defineProperty(globalThis, Symbol.toStringTag, { value: "Window", configurable: true });
+    }
+    // DOM collections are arrays here; `NodeList`/`HTMLCollection` exist for
+    // `instanceof` and for polyfills that patch their prototypes.
+    for (const [name, test] of [
+        ["NodeList", (v) => Array.isArray(v) && v.every((n) => n instanceof Node)],
+        ["HTMLCollection", (v) => Array.isArray(v) && v.every((n) => n instanceof Element)],
+    ]) {
+        if (typeof globalThis[name] === "undefined") {
+            const iface = makeInterface(name, Object.create(Array.prototype));
+            Object.defineProperty(iface, Symbol.hasInstance, { value: test, configurable: true });
+            globalThis[name] = iface;
+        }
+    }
+    if (typeof globalThis.DocumentType === "undefined") {
+        const iface = makeInterface("DocumentType", Object.create(nodeProto));
+        Object.defineProperty(iface, Symbol.hasInstance, { value: (v) => v instanceof Node && v.nodeType === 10, configurable: true });
+        globalThis.DocumentType = iface;
+    }
     globalThis.Document = makeInterface("Document", documentProto);
     globalThis.HTMLDocument = globalThis.Document;
 
@@ -36,9 +73,6 @@
 
     for (const name of [
         "EventTarget", "CharacterData", "Text", "Comment", "DocumentFragment",
-        "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement",
-        "HTMLButtonElement", "HTMLAnchorElement", "HTMLIFrameElement",
-        "HTMLImageElement", "SVGElement",
         "Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent",
         "KeyboardEvent", "InputEvent", "FocusEvent",
     ]) {
@@ -50,6 +84,94 @@
         const elementProto = Object.getPrototypeOf(document.documentElement);
         globalThis.Element = makeInterface("Element", elementProto);
         globalThis.HTMLElement = globalThis.Element;
+
+        // Tag-specific interfaces (`HTMLDivElement`, `HTMLFormElement`,
+        // `SVGSVGElement`...). All elements share one native prototype, so
+        // `instanceof` is answered from the element's tag and namespace
+        // (`Symbol.hasInstance`) rather than from the prototype chain. Each
+        // interface's `prototype` inherits from the element prototype, so
+        // patching or reading it (polyfills, frameworks) does not throw.
+        const HTML_NS = "http://www.w3.org/1999/xhtml";
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        const tagInterface = (name, namespace, tags) => {
+            const set = tags && new Set(tags);
+            const iface = makeInterface(name, Object.create(elementProto));
+            Object.defineProperty(iface, Symbol.hasInstance, {
+                value: (value) =>
+                    value instanceof Element &&
+                    (namespace === null || value.namespaceURI === namespace) &&
+                    (!set || set.has(value.localName)),
+                configurable: true,
+            });
+            return iface;
+        };
+        const htmlInterfaces = {
+            HTMLAnchorElement: ["a"], HTMLAreaElement: ["area"], HTMLAudioElement: ["audio"],
+            HTMLBRElement: ["br"], HTMLBaseElement: ["base"], HTMLBodyElement: ["body"],
+            HTMLButtonElement: ["button"], HTMLCanvasElement: ["canvas"], HTMLDListElement: ["dl"],
+            HTMLDataElement: ["data"], HTMLDataListElement: ["datalist"], HTMLDetailsElement: ["details"],
+            HTMLDialogElement: ["dialog"], HTMLDivElement: ["div"], HTMLEmbedElement: ["embed"],
+            HTMLFieldSetElement: ["fieldset"], HTMLFormElement: ["form"], HTMLHRElement: ["hr"],
+            HTMLHeadElement: ["head"], HTMLHeadingElement: ["h1", "h2", "h3", "h4", "h5", "h6"],
+            HTMLHtmlElement: ["html"], HTMLIFrameElement: ["iframe"], HTMLImageElement: ["img"],
+            HTMLInputElement: ["input"], HTMLLIElement: ["li"], HTMLLabelElement: ["label"],
+            HTMLLegendElement: ["legend"], HTMLLinkElement: ["link"], HTMLMapElement: ["map"],
+            HTMLMediaElement: ["audio", "video"], HTMLMenuElement: ["menu"], HTMLMetaElement: ["meta"],
+            HTMLMeterElement: ["meter"], HTMLModElement: ["ins", "del"], HTMLOListElement: ["ol"],
+            HTMLObjectElement: ["object"], HTMLOptGroupElement: ["optgroup"], HTMLOptionElement: ["option"],
+            HTMLOutputElement: ["output"], HTMLParagraphElement: ["p"], HTMLPictureElement: ["picture"],
+            HTMLPreElement: ["pre", "listing", "xmp"], HTMLProgressElement: ["progress"],
+            HTMLQuoteElement: ["q", "blockquote"], HTMLScriptElement: ["script"], HTMLSelectElement: ["select"],
+            HTMLSlotElement: ["slot"], HTMLSourceElement: ["source"], HTMLSpanElement: ["span"],
+            HTMLStyleElement: ["style"], HTMLTableCaptionElement: ["caption"], HTMLTableCellElement: ["td", "th"],
+            HTMLTableColElement: ["col", "colgroup"], HTMLTableElement: ["table"], HTMLTableRowElement: ["tr"],
+            HTMLTableSectionElement: ["thead", "tbody", "tfoot"], HTMLTemplateElement: ["template"],
+            HTMLTextAreaElement: ["textarea"], HTMLTimeElement: ["time"], HTMLTitleElement: ["title"],
+            HTMLTrackElement: ["track"], HTMLUListElement: ["ul"], HTMLVideoElement: ["video"],
+        };
+        for (const [name, tags] of Object.entries(htmlInterfaces)) {
+            if (typeof globalThis[name] === "undefined" || !globalThis[name][Symbol.hasInstance]) {
+                globalThis[name] = tagInterface(name, HTML_NS, tags);
+            }
+        }
+        const svgInterfaces = {
+            SVGElement: null, SVGGraphicsElement: null, SVGSVGElement: ["svg"], SVGGElement: ["g"],
+            SVGPathElement: ["path"], SVGCircleElement: ["circle"], SVGRectElement: ["rect"],
+            SVGLineElement: ["line"], SVGPolygonElement: ["polygon"], SVGPolylineElement: ["polyline"],
+            SVGEllipseElement: ["ellipse"], SVGTextElement: ["text"], SVGUseElement: ["use"],
+            SVGImageElement: ["image"], SVGDefsElement: ["defs"], SVGSymbolElement: ["symbol"],
+            SVGForeignObjectElement: ["foreignObject"],
+        };
+        for (const [name, tags] of Object.entries(svgInterfaces)) {
+            globalThis[name] = tagInterface(name, SVG_NS, tags);
+        }
+
+        // `Object.prototype.toString` names, as browsers give them
+        // (`[object HTMLDivElement]`). Libraries tell DOM objects from plain
+        // ones this way: Vue's `reactive()` wraps anything reported as a plain
+        // `[object Object]` in a Proxy, and DOM methods called on that Proxy
+        // fail ("`this` is not a DOM node").
+        const tagNames = new Map();
+        for (const [name, tags] of Object.entries(htmlInterfaces)) {
+            if (name === "HTMLMediaElement") continue;
+            for (const tag of tags) tagNames.set(tag, name);
+        }
+        const svgNames = new Map();
+        for (const [name, tags] of Object.entries(svgInterfaces)) {
+            for (const tag of tags || []) svgNames.set(tag, name);
+        }
+        Object.defineProperty(elementProto, Symbol.toStringTag, {
+            configurable: true,
+            get() {
+                if (this === elementProto) return "Element";
+                if (this.localName === "#document-fragment") return "DocumentFragment";
+                if (this.namespaceURI === SVG_NS) return svgNames.get(this.localName) || "SVGElement";
+                if (this.namespaceURI !== HTML_NS) return "Element";
+                const name = tagNames.get(this.localName);
+                if (name) return name;
+                return this.localName && this.localName.includes("-") ? "HTMLElement" : "HTMLUnknownElement";
+            },
+        });
 
         // `classList` (DOMTokenList), backed by the `class` attribute
         Object.defineProperty(elementProto, "classList", {
@@ -110,6 +232,22 @@
                     },
                     forEach(callback, thisArg) {
                         classes().forEach(callback, thisArg);
+                    },
+                    // DOMTokenList is iterable: `[...el.classList]`, `for...of`
+                    [Symbol.iterator]() {
+                        return classes()[Symbol.iterator]();
+                    },
+                    entries() {
+                        return classes().entries();
+                    },
+                    keys() {
+                        return classes().keys();
+                    },
+                    values() {
+                        return classes().values();
+                    },
+                    supports() {
+                        return true;
                     },
                 };
             },

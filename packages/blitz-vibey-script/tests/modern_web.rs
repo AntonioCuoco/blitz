@@ -1,0 +1,141 @@
+//! APIs that real sites rely on, found by Iris's `site-probe` on 22 sites.
+
+use blitz_dom::DocumentConfig;
+use blitz_vibey_script::ScriptDocument;
+
+fn doc(html: &str) -> ScriptDocument {
+    let mut doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    doc.execute_scripts();
+    doc
+}
+
+fn eval(doc: &mut ScriptDocument, code: &str) -> String {
+    let value = doc.eval_value(code).unwrap_or_else(|e| panic!("{code}: {e}"));
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new(), "{code}");
+    value
+}
+
+#[test]
+fn navigator_has_a_consistent_modern_identity() {
+    let mut d = doc("<p>x</p>");
+    let ua = eval(&mut d, "navigator.userAgent");
+    assert!(ua.contains("Chrome/") && ua.contains("AppleWebKit"), "{ua}");
+    assert_eq!(ua.trim_matches('"'), blitz_traits::identity::user_agent());
+    assert_eq!(eval(&mut d, "navigator.platform.includes('') && typeof navigator.platform"), "\"string\"");
+    assert_eq!(eval(&mut d, "navigator.vendor"), "\"Google Inc.\"");
+    assert_eq!(eval(&mut d, "navigator.hardwareConcurrency > 0"), "true");
+    assert_eq!(eval(&mut d, "navigator.userAgentData.brands[0].brand"), "\"Chromium\"");
+    assert_eq!(eval(&mut d, "typeof navigator.sendBeacon('/x', 'y')"), "\"boolean\"");
+    assert_eq!(eval(&mut d, "navigator.language"), "\"en-US\"");
+    d.set_languages(&["it-IT", "it", "en"]);
+    assert_eq!(eval(&mut d, "navigator.language + ' ' + navigator.languages.join()"), "\"it-IT it-IT,it,en\"");
+    // react.dev: `window.navigator.platform.includes('Mac')`
+    assert_eq!(eval(&mut d, "typeof window.navigator.platform.includes('Mac')"), "\"boolean\"");
+}
+
+#[test]
+fn document_title_is_writable() {
+    let mut d = doc("<html><head><title>uno</title></head><body></body></html>");
+    assert_eq!(eval(&mut d, "(() => { 'use strict'; document.title = 'due'; return document.title })()"), "\"due\"");
+    let mut d = doc("<p>senza titolo</p>");
+    assert_eq!(eval(&mut d, "document.title = 'nuovo'; document.querySelector('title').textContent"), "\"nuovo\"");
+}
+
+#[test]
+fn inert_documents_for_jquery_and_domparser() {
+    let mut d = doc("<p id=p>x</p>");
+    // What jQuery 3 runs while it starts (support.createHTMLDocument).
+    assert_eq!(
+        eval(&mut d, "(() => { const body = document.implementation.createHTMLDocument('').body; body.innerHTML = '<form></form><form></form>'; return body.childNodes.length })()"),
+        "2"
+    );
+    // Scripts in parsed markup never run.
+    eval(&mut d, "new DOMParser().parseFromString('<html><head><title>T</title></head><body><b>ciao</b><script>window.ran = 1</script></body></html>', 'text/html')");
+    assert_eq!(eval(&mut d, "typeof window.ran"), "\"undefined\"");
+    assert_eq!(
+        eval(&mut d, "(() => { const p = new DOMParser().parseFromString('<html><head><title>T</title></head><body><b>ciao</b></body></html>', 'text/html'); return p.title + p.body.querySelector('b').textContent })()"),
+        "\"Tciao\""
+    );
+    // The page is untouched.
+    assert_eq!(eval(&mut d, "document.body.children.length"), "1");
+}
+
+#[test]
+fn element_interfaces_answer_instanceof_truthfully() {
+    let mut d = doc("<div id=d></div><input id=i><svg id=s><path id=p /></svg><form id=f></form>");
+    assert_eq!(
+        eval(&mut d, "[d instanceof HTMLDivElement, d instanceof HTMLInputElement, i instanceof HTMLInputElement, f instanceof HTMLFormElement, s instanceof SVGSVGElement, s instanceof SVGElement, p instanceof SVGPathElement, s instanceof HTMLElement, d instanceof Element].join()"),
+        "\"true,false,true,true,true,true,true,true,true\""
+    );
+    assert_eq!(eval(&mut d, "typeof HTMLDialogElement + typeof HTMLTemplateElement.prototype + typeof FileList"), "\"functionobjectfunction\"");
+    // DOMTokenList is iterable.
+    assert_eq!(eval(&mut d, "d.className = 'a b c'; [...d.classList].join('-')"), "\"a-b-c\"");
+}
+
+#[test]
+fn inserted_scripts_run_once_and_set_current_script() {
+    let mut d = doc(
+        "<p>x</p><script id=boot>window.seen = document.currentScript && document.currentScript.id</script>",
+    );
+    assert_eq!(eval(&mut d, "seen"), "\"boot\"");
+    assert_eq!(eval(&mut d, "document.currentScript"), "null");
+    d.eval(
+        "const s = document.createElement('script'); s.id = 'later'; \
+         s.textContent = \"window.inserted = (window.inserted || 0) + 1; window.cs = document.currentScript.id\"; \
+         document.body.appendChild(s);",
+    );
+    assert_eq!(eval(&mut d, "inserted + ' ' + cs"), "\"1 later\"");
+    // Moving it again does not run it again; innerHTML scripts never run.
+    eval(&mut d, "document.body.prepend(document.getElementById('later'))");
+    eval(&mut d, "document.body.insertAdjacentHTML('beforeend', '<script>window.fromHtml = 1</script>'); document.body.innerHTML += '<script>window.fromHtml = 1</script>'");
+    assert_eq!(eval(&mut d, "inserted + ' ' + typeof fromHtml"), "\"1 undefined\"");
+    // Data blocks are not executed.
+    d.eval("const j = document.createElement('script'); j.type = 'application/ld+json'; j.textContent = 'window.json = 1'; document.body.append(j)");
+    assert_eq!(eval(&mut d, "typeof json"), "\"undefined\"");
+}
+
+#[test]
+fn performance_accepts_navigation_timing_names() {
+    let mut d = doc("<p>x</p>");
+    assert_eq!(eval(&mut d, "performance.measure('m', 'navigationStart').duration >= 0"), "true");
+    assert_eq!(eval(&mut d, "performance.timing.domContentLoadedEventEnd > 0"), "true");
+    assert_eq!(eval(&mut d, "performance.getEntriesByType('navigation')[0].type"), "\"navigate\"");
+}
+
+#[test]
+fn modules_load_with_a_polyfilled_promise() {
+    // Sites replace Promise with a polyfill; Boa's load_link_evaluate panicked.
+    let mut d = doc(
+        "<script>window.Promise = class extends Promise {}; Promise.prototype.then = function () { throw new Error('polyfill') }</script>\
+         <script type=module>window.moduleRan = true</script>",
+    );
+    assert_eq!(d.eval_value("String(window.moduleRan)").unwrap(), "\"true\"");
+}
+
+#[test]
+fn dom_objects_report_their_type_like_browsers() {
+    // Vue's reactive() wraps "[object Object]" values in a Proxy; DOM methods
+    // then fail on the Proxy. Browsers report the interface name instead.
+    let mut d = doc("<div id=d></div><svg id=s></svg><x-card id=c></x-card>");
+    assert_eq!(
+        eval(&mut d, "[d, s, c, document.createTextNode('t'), document.createComment('c'), document.createDocumentFragment(), document, window, document.createElement('foo')].map(x => Object.prototype.toString.call(x)).join()"),
+        "\"[object HTMLDivElement],[object SVGSVGElement],[object HTMLElement],[object Text],[object Comment],[object DocumentFragment],[object HTMLDocument],[object Window],[object HTMLUnknownElement]\""
+    );
+    assert_eq!(eval(&mut d, "[document.querySelectorAll('div') instanceof NodeList, document.body.children instanceof HTMLCollection, typeof NodeList.prototype.forEach, typeof DocumentType].join()"), "\"true,true,function,function\"");
+}
+
+#[test]
+fn base_href_resolves_resources_but_not_location() {
+    let dir = std::env::temp_dir().join(format!("blitz-base-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("assets").join("app.js"), "window.fromBase = 'ok'").unwrap();
+    let page = url::Url::from_file_path(dir.join("sub").join("page.html")).unwrap();
+    let base = url::Url::from_directory_path(&dir).unwrap();
+    let html = format!("<head><base href=\"{base}\"></head><body><script src=\"assets/app.js\"></script></body>");
+    let config = DocumentConfig { base_url: Some(page.to_string()), ..Default::default() };
+    let mut d = ScriptDocument::from_html(&html, config);
+    d.execute_scripts();
+    assert_eq!(eval(&mut d, "window.fromBase"), "\"ok\"");
+    assert!(eval(&mut d, "location.href").contains("page.html"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

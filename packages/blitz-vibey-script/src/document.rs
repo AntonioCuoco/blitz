@@ -21,6 +21,7 @@ use crate::state::ConsoleMessage;
 
 /// A `<script>` element found in the document
 struct PendingScript {
+    node_id: blitz_dom::NodeId,
     src: Option<String>,
     inline_text: String,
     is_module: bool,
@@ -60,12 +61,21 @@ impl ScriptDocument {
             config.html_parser_provider = Some(Arc::new(HtmlProvider));
         }
 
+        // The document's own URL (`location`): a `<base href>` in the HTML
+        // changes the base URL used to resolve resources, not the location.
+        let document_url = config.base_url.as_deref().and_then(|u| Url::parse(u).ok());
         let mut doc = BaseDocument::new(config);
         let mut mutr = doc.mutate();
         DocumentHtmlParser::parse_into_mutator(&mut mutr, html);
         drop(mutr);
 
-        Self::from_base_document(doc)
+        let resource_base = Some(doc.base_url().clone()).filter(|url| url.scheme() != "data");
+        let mut document = Self::from_base_document_at(doc, document_url.or_else(|| resource_base.clone()));
+        if let Some(base) = resource_base {
+            document.base_url = Some(base.clone());
+            document.runtime.ctx.state.borrow_mut().base_url = Some(base);
+        }
+        document
     }
 
     /// Wrap an already-parsed [`BaseDocument`] in a [`ScriptDocument`] without
@@ -81,6 +91,12 @@ impl ScriptDocument {
         // The default base url (set when `DocumentConfig.base_url` is `None`) is a
         // meaningless data url. Treat it as "no base url".
         let base_url = Some(doc.base_url().clone()).filter(|url| url.scheme() != "data");
+        Self::from_base_document_at(doc, base_url)
+    }
+
+    /// Like [`from_base_document`](Self::from_base_document), with the
+    /// document's own URL (`location`) given separately from its base URL.
+    fn from_base_document_at(doc: BaseDocument, base_url: Option<Url>) -> Self {
 
         let inner = Rc::new(RefCell::new(doc));
         let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
@@ -185,6 +201,10 @@ impl ScriptDocument {
         }
         self.scripts_executed = true;
 
+        // The parser's scripts run here, once; never again if re-inserted.
+        let root = self.inner.borrow().root_node().id;
+        crate::runtime::scripts::mark_started(&self.runtime.ctx, root);
+
         for script in self.collect_scripts() {
             // HTML named element access: elements with ids are exposed as globals
             self.runtime.sync_named_element_globals();
@@ -224,7 +244,9 @@ impl ScriptDocument {
                     .map(Url::as_str)
                     .unwrap_or("<inline script>")
                     .to_string();
+                let previous = self.runtime.set_current_script(Some(script.node_id));
                 self.runtime.eval(&code, &description);
+                self.runtime.set_current_script(previous);
             }
         }
 
@@ -331,6 +353,13 @@ impl ScriptDocument {
         self.runtime.context.runtime_limits_mut()
     }
 
+    /// The user's preferred languages, most preferred first (e.g. `["it-IT",
+    /// "it", "en"]`), exposed as `navigator.language`/`navigator.languages`.
+    /// Should match the `Accept-Language` the network sends.
+    pub fn set_languages(&mut self, languages: &[&str]) {
+        self.runtime.ctx.state.borrow_mut().languages = languages.iter().map(|l| l.to_string()).collect();
+    }
+
     /// The deadline of the soonest pending JS timer (if any).
     ///
     /// Embedders which drive the document manually (rather than through an
@@ -380,6 +409,7 @@ impl ScriptDocument {
                     );
                     if is_js {
                         scripts.push(PendingScript {
+                            node_id,
                             src: element
                                 .attr(blitz_dom::local_name!("src"))
                                 .map(str::to_string),

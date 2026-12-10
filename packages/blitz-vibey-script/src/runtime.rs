@@ -25,6 +25,7 @@ mod fetch;
 mod modules;
 pub(crate) mod mutations;
 mod network;
+pub(crate) mod scripts;
 pub(crate) mod rendering;
 mod timers;
 mod window;
@@ -171,7 +172,7 @@ impl ScriptRuntime {
         result
     }
 
-    fn eval_internal(&mut self, code: &str, description: &str) {
+    pub(crate) fn eval_internal(&mut self, code: &str, description: &str) {
         let evaluated = crate::limits::check_source(code)
             .and_then(|()| self.context.eval(Source::from_bytes(code)));
         if let Err(error) = evaluated {
@@ -198,7 +199,10 @@ impl ScriptRuntime {
                 ));
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }
-            if !self.process_mutations() {
+            let observed = self.process_mutations();
+            // Scripts inserted by the task that just ran (see runtime/scripts.rs)
+            let scripts = self.run_pending_scripts();
+            if !observed && !scripts {
                 break;
             }
         }
