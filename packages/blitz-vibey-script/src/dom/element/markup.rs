@@ -55,7 +55,7 @@ pub(super) fn get_inner_html(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
+    let node_id = template_contents_or_self(&ctx, this_node_id(this)?);
     let doc = ctx.doc.borrow();
     let mut html = String::new();
     if let Some(node) = doc.get_node(node_id) {
@@ -68,13 +68,29 @@ pub(super) fn get_inner_html(
     Ok(js_str(&html))
 }
 
+/// For a `<template>`, its contents fragment: per the HTML spec a template's
+/// `innerHTML` reads and writes `template.content`, not the element's own
+/// children. Vue's `insertStaticContent` (static SVG and markup) relies on it.
+fn template_contents_or_self(ctx: &crate::state::DomCtx, node_id: blitz_dom::NodeId) -> blitz_dom::NodeId {
+    let is_template = ctx
+        .doc
+        .borrow()
+        .get_node(node_id)
+        .and_then(|node| node.element_data())
+        .is_some_and(|element| element.name.local == blitz_dom::local_name!("template"));
+    if !is_template {
+        return node_id;
+    }
+    ctx.doc.borrow_mut().mutate().template_contents(node_id)
+}
+
 pub(super) fn set_inner_html(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
+    let node_id = template_contents_or_self(&ctx, this_node_id(this)?);
     let html = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
     let mut doc = ctx.doc.borrow_mut();

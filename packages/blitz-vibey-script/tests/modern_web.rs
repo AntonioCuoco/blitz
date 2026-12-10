@@ -223,3 +223,15 @@ fn element_prototypes_do_not_throw() {
     // GitHub's feature check.
     assert_eq!(eval(&mut d, "typeof HTMLFormElement.prototype.requestSubmit"), "\"function\"");
 }
+
+#[test]
+fn template_inner_html_fills_its_content() {
+    // Vue's insertStaticContent writes static SVG/markup into a template and
+    // reads it back from template.content.
+    let mut d = doc("<p id=p></p>");
+    assert_eq!(
+        eval(&mut d, "const t = document.createElement('template'); t.innerHTML = '<svg><path></path></svg><b>x</b>'; [t.childNodes.length, t.content.childNodes.length, t.content.firstChild.nodeName.toLowerCase(), t.innerHTML.endsWith('<b>x</b>')].join(' | ')"),
+        "\"0 | 2 | svg | true\""
+    );
+    assert_eq!(eval(&mut d, "p.appendChild(t.content); p.querySelectorAll('path').length"), "1");
+}
