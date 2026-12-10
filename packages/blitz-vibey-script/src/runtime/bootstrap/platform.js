@@ -243,6 +243,75 @@
             this.removeAttribute(attr.name);
             return attr;
         });
+        // `attributes` is live, as in browsers: one object per element whose
+        // length and items follow the element's attributes. Code such as
+        // `while (el.attributes.length) el.removeAttributeNode(el.attributes[0])`
+        // (React, for <html>/<head>/<body>) looped forever on a snapshot.
+        const nativeAttributes = Object.getOwnPropertyDescriptor(elementProto, "attributes");
+        if (nativeAttributes && nativeAttributes.get) {
+            const NamedNodeMap = globalThis.NamedNodeMap ?? class NamedNodeMap {
+                constructor() { throw new TypeError("Illegal constructor"); }
+            };
+            globalThis.NamedNodeMap = NamedNodeMap;
+            const maps = new WeakMap();
+            const current = (el) => {
+                const list = nativeAttributes.get.call(el);
+                for (const attr of list) Object.defineProperty(attr, "ownerElement", { value: el, configurable: true });
+                return list;
+            };
+            const isIndex = (key) => typeof key === "string" && /^(0|[1-9]\d*)$/.test(key);
+            const methods = (el) => ({
+                item: (i) => current(el)[Number(i) >>> 0] ?? null,
+                getNamedItem: (name) => el.getAttributeNode(String(name)),
+                getNamedItemNS: (_ns, name) => el.getAttributeNode(String(name)),
+                setNamedItem: (attr) => el.setAttributeNode(attr),
+                setNamedItemNS: (attr) => el.setAttributeNode(attr),
+                removeNamedItem(name) {
+                    const attr = el.getAttributeNode(String(name));
+                    if (!attr) throw new DOMException(`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '${name}' was found.`, "NotFoundError");
+                    el.removeAttribute(String(name));
+                    return attr;
+                },
+                removeNamedItemNS(_ns, name) { return this.removeNamedItem(name); },
+            });
+            Object.defineProperty(elementProto, "attributes", {
+                get() {
+                    let map = maps.get(this);
+                    if (map) return map;
+                    const el = this;
+                    const own = methods(el);
+                    map = new Proxy(Object.create(NamedNodeMap.prototype), {
+                        get(target, key) {
+                            if (key === "length") return current(el).length;
+                            if (isIndex(key)) return current(el)[Number(key)];
+                            if (key === Symbol.iterator) return function* () { yield* current(el); };
+                            if (typeof key === "string" && Object.prototype.hasOwnProperty.call(own, key)) return own[key];
+                            if (typeof key === "string" && !(key in target) && el.hasAttribute(key)) return el.getAttributeNode(key);
+                            return Reflect.get(target, key);
+                        },
+                        has(target, key) {
+                            if (key === "length") return true;
+                            if (isIndex(key)) return Number(key) < current(el).length;
+                            return Reflect.has(target, key);
+                        },
+                        ownKeys() {
+                            return [...current(el).keys()].map(String);
+                        },
+                        getOwnPropertyDescriptor(target, key) {
+                            if (isIndex(key)) {
+                                const attr = current(el)[Number(key)];
+                                return attr ? { value: attr, enumerable: true, configurable: true, writable: false } : undefined;
+                            }
+                            return undefined;
+                        },
+                    });
+                    maps.set(this, map);
+                    return map;
+                },
+                configurable: true,
+                enumerable: true,
+            });
+        }
         // Popover API: show/hide by the `:popover-open` state, approximated
         // with an attribute, and the `toggle` event.
         const popoverToggle = (el, open) => {

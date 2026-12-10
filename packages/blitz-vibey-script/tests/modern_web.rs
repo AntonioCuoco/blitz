@@ -305,3 +305,15 @@ fn nested_arrow_functions_keep_this() {
     d.eval("class Tracker { constructor() { this.got = []; [window, p].forEach(target => { target.addEventListener('x', t => { this.push(t.type) }) }) } push(n) { this.got.push(n) } }            window.tt = new Tracker(); window.dispatchEvent(new Event('x')); p.dispatchEvent(new Event('x'));");
     assert_eq!(eval(&mut d, "tt.got.join()"), "\"x,x\"");
 }
+
+#[test]
+fn attributes_are_live() {
+    // React clears <html>/<head>/<body> with this loop; a snapshot made it endless.
+    let mut d = doc("<div id=a class=x data-k=1 title=t></div>");
+    assert_eq!(
+        eval(&mut d, "const el = document.getElementById('a'); const l = el.attributes; const same = l === el.attributes; \
+            let n = 0; while (l.length && n < 10) { el.removeAttributeNode(l[0]); n++ } \
+            el.setAttribute('b', '2'); [same, n, l.length, l[0].name, l.item(0).ownerElement === el, l.b.value, [...l].length, Array.from(l).map(a => a.name).join()].join()"),
+        "\"true,4,1,b,true,2,1,b\""
+    );
+}
