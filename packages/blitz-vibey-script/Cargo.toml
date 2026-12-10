@@ -49,10 +49,14 @@ tiny-skia = "0.12"
 # Text on a canvas: layout with Parley, glyph outlines with skrifa
 parley = { workspace = true }
 skrifa = { workspace = true }
+# `WebAssembly`: Boa has none; wasmi is an interpreter in pure Rust
+wasmi = "2"
 web-time = { workspace = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
+# WebAssembly test modules written as text
+wat = "1"
 blitz-traits = { workspace = true }
 # system-fonts is needed so that text inputs shape real text in tests
 # (the selection tests depend on cursor placement within a text layout)

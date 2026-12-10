@@ -72,6 +72,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "
 ",
     include_str!("bootstrap/canvas.js"),
+    "
+",
+    include_str!("bootstrap/wasm.js"),
     "})();\n",
 );
 
@@ -209,6 +212,27 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global_fn(context, "__blitz_canvas_measure_text", 3, super::canvas::measure_text);
     register_global_fn(context, "__blitz_canvas_text", 9, super::canvas::text);
     register_global_fn(context, "__blitz_canvas_source_size", 1, super::canvas::source_size);
+    // `WebAssembly` (wasm.js)
+    register_global_fn(context, "__blitz_wasm_validate", 1, super::wasm::validate);
+    register_global_fn(context, "__blitz_wasm_compile", 1, super::wasm::compile);
+    register_global_fn(context, "__blitz_wasm_module_imports", 1, super::wasm::module_imports);
+    register_global_fn(context, "__blitz_wasm_module_exports", 1, super::wasm::module_exports);
+    register_global_fn(context, "__blitz_wasm_custom_sections", 2, super::wasm::custom_sections);
+    register_global_fn(context, "__blitz_wasm_instantiate", 2, super::wasm::instantiate);
+    register_global_fn(context, "__blitz_wasm_call", 2, super::wasm::call);
+    register_global_fn(context, "__blitz_wasm_func_arity", 1, super::wasm::func_arity);
+    register_global_fn(context, "__blitz_wasm_memory_new", 2, super::wasm::memory_new);
+    register_global_fn(context, "__blitz_wasm_memory_buffer", 1, super::wasm::memory_buffer);
+    register_global_fn(context, "__blitz_wasm_memory_grow", 2, super::wasm::memory_grow);
+    register_global_fn(context, "__blitz_wasm_table_new", 4, super::wasm::table_new);
+    register_global_fn(context, "__blitz_wasm_table_info", 1, super::wasm::table_info);
+    register_global_fn(context, "__blitz_wasm_table_get", 2, super::wasm::table_get);
+    register_global_fn(context, "__blitz_wasm_table_set", 3, super::wasm::table_set);
+    register_global_fn(context, "__blitz_wasm_table_grow", 3, super::wasm::table_grow);
+    register_global_fn(context, "__blitz_wasm_global_new", 3, super::wasm::global_new);
+    register_global_fn(context, "__blitz_wasm_global_info", 1, super::wasm::global_info);
+    register_global_fn(context, "__blitz_wasm_global_get", 1, super::wasm::global_get);
+    register_global_fn(context, "__blitz_wasm_global_set", 2, super::wasm::global_set);
 
     // `MutationObserver` (see the bootstrap): opt in to mutation delivery
     register_global_fn(
