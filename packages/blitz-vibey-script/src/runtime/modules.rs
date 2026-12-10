@@ -26,6 +26,8 @@ pub(super) struct BlitzModuleLoader {
     /// repeat imports from here breaks import cycles (e.g. `a.js` importing
     /// `b.js` which imports `a.js`), which would otherwise load forever.
     modules: RefCell<HashMap<Url, Module>>,
+    /// The document's import maps (see [`crate::importmap`]).
+    import_map: RefCell<crate::importmap::ImportMap>,
 }
 
 impl BlitzModuleLoader {
@@ -34,19 +36,26 @@ impl BlitzModuleLoader {
             fetcher,
             base_url,
             modules: RefCell::new(HashMap::new()),
+            import_map: RefCell::new(crate::importmap::ImportMap::default()),
         }
     }
 
-    fn resolve_specifier(&self, referrer: &Referrer, specifier: &str) -> Option<Url> {
-        if let Ok(url) = Url::parse(specifier) {
-            return Some(url);
-        }
+    /// Resolve an import against the importing module (or the document base
+    /// URL), through the document's import maps.
+    fn resolve_specifier(&self, referrer: &Referrer, specifier: &str) -> Result<Url, String> {
         let referrer_url = referrer
             .path()
             .and_then(|path| path.to_str())
             .and_then(|path| Url::parse(path).ok());
-        let base = referrer_url.or_else(|| self.base_url.clone())?;
-        base.join(specifier).ok()
+        let Some(base) = referrer_url.or_else(|| self.base_url.clone()) else {
+            return Url::parse(specifier).map_err(|_| format!("could not resolve module specifier {specifier:?}"));
+        };
+        self.import_map.borrow().resolve(specifier, &base)
+    }
+
+    /// Add an import map (the text of a `<script type="importmap">`).
+    pub(super) fn add_import_map(&self, json: &str, base: &Url) -> Result<(), String> {
+        self.import_map.borrow_mut().merge(json, base)
     }
 
     fn get(&self, url: &Url) -> Option<Module> {
@@ -68,12 +77,7 @@ impl ModuleLoader for BlitzModuleLoader {
         let specifier = request.specifier().to_std_string_escaped();
         let url = self
             .resolve_specifier(&referrer, &specifier)
-            .ok_or_else(|| {
-                JsError::from(
-                    JsNativeError::typ()
-                        .with_message(format!("could not resolve module specifier {specifier:?}")),
-                )
-            })?;
+            .map_err(|message| JsError::from(JsNativeError::typ().with_message(message)))?;
         if let Some(module) = self.get(&url) {
             return Ok(module);
         }

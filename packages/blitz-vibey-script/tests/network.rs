@@ -518,3 +518,45 @@ fn without_a_network_get_requests_use_the_fetcher() {
         ["sync 200 sync", "xhr async", "post TypeError", "fetch hello"]
     );
 }
+
+/// A network that can also answer synchronously (synchronous XHR).
+struct BlockingNetwork(TestNetwork);
+
+impl ScriptNetwork for BlockingNetwork {
+    fn start(&self, request: HttpRequest, reply: NetworkReply) {
+        self.0.start(request, reply);
+    }
+    fn request_blocking(&self, request: HttpRequest) -> Option<Result<HttpResponse, String>> {
+        self.0.requests.lock().unwrap().push(request.clone());
+        (self.0.respond)(&request)
+    }
+}
+
+#[test]
+fn synchronous_xhr_supports_every_method_with_cors() {
+    let network = TestNetwork::new(|request| {
+        let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).to_uppercase();
+        let cors: &[(&str, &str)] = if request.url.host_str() == Some("api.other.com") {
+            &[("access-control-allow-origin", "https://example.com"), ("access-control-allow-methods", "PUT"), ("access-control-allow-headers", "content-type")]
+        } else {
+            &[]
+        };
+        let status = if request.url.path() == "/denied" { 200 } else { 201 };
+        Some(Ok(response(&request.url, status, cors, &format!("{} {body}", request.method))))
+    });
+    let config = DocumentConfig { base_url: Some("https://example.com/app/page.html".to_string()), ..Default::default() };
+    let mut doc = ScriptDocument::from_html("<html><body></body></html>", config).with_network(BlockingNetwork(network.clone()));
+    doc.execute_scripts();
+    let out = run(
+        &mut doc,
+        "const x = new XMLHttpRequest(); x.open('POST', '/verify', false); x.send('ciao'); send(x.status + ' ' + x.responseText); \
+         const y = new XMLHttpRequest(); y.open('PUT', 'https://api.other.com/x', false); y.setRequestHeader('content-type', 'application/json'); y.send('{}'); send(y.status + ' ' + y.responseText); \
+         const z = new XMLHttpRequest(); z.open('POST', 'https://denied.example.org/denied', false); \
+         try { z.send('x'); send('letto') } catch (e) { send(e.name) }",
+    );
+    assert_eq!(out, vec!["201 POST CIAO", "201 PUT {}", "NetworkError"]);
+    // The cross-origin PUT was preflighted; the denied POST went out (as in browsers) but was not readable.
+    let methods: Vec<String> = network.requests().iter().map(|r| format!("{} {}", r.method, r.url)).collect();
+    assert!(methods.contains(&"OPTIONS https://api.other.com/x".to_string()), "{methods:?}");
+    assert_eq!(doc.take_console_messages().iter().filter(|m| m.text.contains("CORS policy")).count(), 1);
+}

@@ -1068,7 +1068,9 @@ fn remote_document_cannot_load_file_urls() {
 fn file_document_can_load_sibling_file_urls() {
     let dir = temp_dir_with_files("local", FILE_LOAD_TEST_FILES);
     let dir_url = url::Url::from_directory_path(&dir).unwrap();
-    let html = FILE_LOAD_TEST_HTML.replace("FILE_DIR/", "");
+    // `./`: a bare `"module.js"` is not a valid module specifier (browsers
+    // reject it unless an import map defines it).
+    let html = FILE_LOAD_TEST_HTML.replace("FILE_DIR/", "./");
 
     let mut doc = ScriptDocument::from_html(
         &html,

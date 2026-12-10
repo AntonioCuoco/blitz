@@ -182,6 +182,72 @@ pub(super) fn net_start(_: &JsValue, args: &[JsValue], context: &mut Context) ->
     Ok(JsValue::from(id as f64))
 }
 
+/// `__blitz_net_sync(method, url, headers, body)`: run a request and wait
+/// for it (synchronous `XMLHttpRequest`). Returns `{status, statusText, url,
+/// headers, body}`, `{error}`, or `undefined` if the network cannot block.
+/// The URL must already be absolute; CORS is applied by the caller.
+pub(super) fn net_sync(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let arg = |index: usize| args.get(index).cloned().unwrap_or_default();
+    let method = arg(0).to_string(context)?.to_std_string_lossy();
+    let input = arg(1).to_string(context)?.to_std_string_lossy();
+    let mut headers = Vec::new();
+    if let Some(list) = arg(2).as_object() {
+        let list = JsArray::from_object(list.clone())?;
+        for index in 0..list.length(context)? {
+            let Some(pair) = list.get(index, context)?.as_object() else { continue };
+            let pair = JsArray::from_object(pair.clone())?;
+            let name = pair.get(0, context)?.to_string(context)?.to_std_string_lossy();
+            let value = pair.get(1, context)?.to_string(context)?.to_std_string_lossy();
+            headers.push((name.to_ascii_lowercase(), value));
+        }
+    }
+    let body = match arg(3).as_object() {
+        Some(buffer) => {
+            let buffer = JsArrayBuffer::from_object(buffer.clone())?;
+            Some(buffer.data().map(|data| data.to_vec()).unwrap_or_default())
+        }
+        None => None,
+    };
+    let (base_url, network) = {
+        let state = ctx.state.borrow();
+        (state.base_url.clone(), state.network.clone())
+    };
+    let Some(network) = network else { return Ok(JsValue::undefined()) };
+    let url = Url::parse(&input).map_err(|_| JsNativeError::typ().with_message(format!("Failed to parse URL from {input}")))?;
+    if !document_may_load(base_url.as_ref(), &url) {
+        return Err(JsNativeError::typ()
+            .with_message(format!("Failed to fetch {url}: not allowed to load it from this document"))
+            .into());
+    }
+    let Some(result) = network.request_blocking(HttpRequest { method, url, headers, body }) else {
+        return Ok(JsValue::undefined());
+    };
+    let out = boa_engine::object::ObjectInitializer::new(context).build();
+    match result {
+        Ok(response) => {
+            let pairs: Vec<JsValue> = response
+                .headers
+                .into_iter()
+                .map(|(name, value)| {
+                    JsArray::from_iter([JsString::from(name.to_ascii_lowercase()).into(), JsString::from(value).into()], context).into()
+                })
+                .collect();
+            let headers = JsArray::from_iter(pairs, context);
+            let body = JsArrayBuffer::from_byte_block(AlignedVec::from_slice(0, &response.body), context)?;
+            out.set(js_string!("status"), JsValue::from(response.status), false, context)?;
+            out.set(js_string!("statusText"), JsString::from(response.status_text), false, context)?;
+            out.set(js_string!("url"), JsString::from(response.url.as_str()), false, context)?;
+            out.set(js_string!("headers"), headers, false, context)?;
+            out.set(js_string!("body"), body, false, context)?;
+        }
+        Err(message) => {
+            out.set(js_string!("error"), JsString::from(message), false, context)?;
+        }
+    }
+    Ok(out.into())
+}
+
 /// `__blitz_net_abort(id)`: forget a request, so that its response is never
 /// delivered
 pub(super) fn net_abort(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

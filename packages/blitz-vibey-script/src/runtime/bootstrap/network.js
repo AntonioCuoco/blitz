@@ -277,6 +277,63 @@
             });
         };
 
+        // The same request, run synchronously on the network (synchronous
+        // `XMLHttpRequest`), with the same CORS rules. Returns `undefined` if
+        // the network cannot block (then only GET/HEAD work, via the fetcher).
+        const runRequestSync = (request) => {
+            const sendSync = (method, url, headers, bytes) => {
+                const raw = __blitz_net_sync(method, url, headers, bytes === null ? null : bytes.slice().buffer);
+                if (raw === undefined) return undefined;
+                if (raw.error !== undefined) throw new TypeError(`Failed to fetch ${url}: ${raw.error}`);
+                return { status: raw.status, statusText: raw.statusText, url: raw.url, headers: raw.headers, body: new Uint8Array(raw.body) };
+            };
+            const { method, url } = request;
+            const crossOrigin = !isSameOrigin(url);
+            const credentials = request.credentials === "include";
+            const headers = [];
+            for (const [name, value] of request.headers) {
+                if (!isForbiddenHeader(name)) headers.push([name, value]);
+            }
+            if (crossOrigin) headers.push(["origin", location.origin]);
+            const unsafeHeaders = headers
+                .filter(([name, value]) => name !== "origin" && !isSafelistedHeader(name, value))
+                .map(([name]) => name);
+            if (crossOrigin && (!simpleMethods.has(method) || unsafeHeaders.length)) {
+                const preflight = [["origin", location.origin], ["access-control-request-method", method]];
+                if (unsafeHeaders.length) {
+                    preflight.push(["access-control-request-headers", [...new Set(unsafeHeaders)].sort().join(",")]);
+                }
+                const raw = sendSync("OPTIONS", url, preflight, null);
+                if (raw === undefined) return undefined;
+                if (raw.status < 200 || raw.status > 299) throw corsError(url, "the preflight request failed.");
+                if (!corsAllows(raw, credentials)) throw corsError(url, "no allowed origin in the preflight response.");
+                const methods = listOf(headerOf(raw, "access-control-allow-methods"));
+                if (!simpleMethods.has(method) && !methods.includes(method.toLowerCase()) && !(!credentials && methods.includes("*"))) {
+                    throw corsError(url, `method ${method} is not allowed.`);
+                }
+                const allowedHeaders = listOf(headerOf(raw, "access-control-allow-headers"));
+                for (const name of unsafeHeaders) {
+                    if (!allowedHeaders.includes(name) && !(!credentials && allowedHeaders.includes("*") && name !== "authorization")) {
+                        throw corsError(url, `request header ${name} is not allowed.`);
+                    }
+                }
+            }
+            const raw = sendSync(method, url, headers, request.bytes);
+            if (raw === undefined) return undefined;
+            if (crossOrigin && !corsAllows(raw, credentials)) {
+                throw corsError(url, "no 'Access-Control-Allow-Origin' header allows this origin.");
+            }
+            const visible = raw.headers.filter(([name]) => name !== "set-cookie" && name !== "set-cookie2");
+            if (!crossOrigin) return { ...raw, headers: visible, type: "basic" };
+            const exposed = listOf(headerOf(raw, "access-control-expose-headers"));
+            const exposeAll = !credentials && exposed.includes("*");
+            return {
+                ...raw,
+                headers: visible.filter(([name]) => exposeAll || safelistedResponseHeaders.has(name) || exposed.includes(name)),
+                type: "cors",
+            };
+        };
+
         // `Request` and `Response` share the body methods; their state lives here
         const internals = new WeakMap();
         const stateOf = (object) => {
@@ -648,7 +705,16 @@
                 if (!this.#async) {
                     let raw;
                     try {
-                        raw = { ...requestSync(method, this.#url), type: "basic" };
+                        raw = __blitz_net_available()
+                            ? runRequestSync({
+                                method,
+                                url: this.#url,
+                                headers: this.#headers,
+                                bytes,
+                                credentials: this.#withCredentials ? "include" : "same-origin",
+                            })
+                            : undefined;
+                        if (raw === undefined) raw = { ...requestSync(method, this.#url), type: "basic" };
                     } catch (error) {
                         this.#finish(null, "error");
                         throw new DOMException(`Failed to execute 'send' on 'XMLHttpRequest': ${error.message ?? error}`, "NetworkError");

@@ -27,6 +27,8 @@ use crate::state::DomCtx;
 pub(crate) enum ScriptKind {
     Classic,
     Module,
+    /// `<script type="importmap">`
+    ImportMap,
     /// Data blocks (`application/ld+json`, templates...): never executed.
     Other,
 }
@@ -38,6 +40,7 @@ pub(crate) fn script_kind(element: &blitz_dom::ElementData) -> ScriptKind {
             ScriptKind::Classic
         }
         "module" => ScriptKind::Module,
+        "importmap" => ScriptKind::ImportMap,
         _ => ScriptKind::Other,
     }
 }
@@ -108,6 +111,11 @@ impl ScriptRuntime {
                 (script_kind(element), element.attr(local_name!("src")).map(str::to_owned), node.text_content())
             };
             if kind == ScriptKind::Other {
+                continue;
+            }
+            if kind == ScriptKind::ImportMap {
+                // Import maps are inline only.
+                self.add_import_map(&text);
                 continue;
             }
             let (code, url) = match src {

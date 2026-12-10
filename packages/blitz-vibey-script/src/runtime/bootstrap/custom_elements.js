@@ -139,7 +139,10 @@
         // `HTMLElement`: the base class of custom elements
         const HTMLElement = function HTMLElement() {
             const definition = new.target && byConstructor.get(new.target);
-            if (!definition) throw new TypeError("Illegal constructor");
+            if (!definition) {
+                const what = new.target ? `'${new.target.name || "anonymous class"}' is not a defined custom element` : "use new";
+                throw new TypeError(`Failed to construct 'HTMLElement': Illegal constructor (${what})`);
+            }
             // Constructed directly (`new X()`) rather than upgraded
             const direct = upgrading === null;
             const element = direct ? createNative(definition.name) : upgrading;

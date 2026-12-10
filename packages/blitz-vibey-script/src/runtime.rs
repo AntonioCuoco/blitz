@@ -172,6 +172,15 @@ impl ScriptRuntime {
         result
     }
 
+    /// Register an import map (the text of a `<script type="importmap">`).
+    pub(crate) fn add_import_map(&mut self, json: &str) {
+        let base = self.ctx.state.borrow().base_url.clone();
+        let Some(base) = base else { return };
+        if let Err(message) = self.module_loader.add_import_map(json, &base) {
+            self.ctx.state.borrow_mut().record_error(message);
+        }
+    }
+
     pub(crate) fn eval_internal(&mut self, code: &str, description: &str) {
         let evaluated = crate::limits::check_source(code)
             .and_then(|()| self.context.eval(Source::from_bytes(code)));

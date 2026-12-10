@@ -2,7 +2,7 @@
     // wrapper prototypes so that constants and `instanceof` checks work.
     const makeInterface = (name, proto) => {
         const iface = function () {
-            throw new TypeError("Illegal constructor");
+            throw new TypeError(`Failed to construct '${name}': Illegal constructor`);
         };
         Object.defineProperty(iface, "name", { value: name, configurable: true });
         iface.prototype = proto;
@@ -71,8 +71,30 @@
         globalThis.Window = makeInterface("Window", windowProto);
     }
 
+    // Node interfaces that can be constructed (`new Text("x")`,
+    // `new DocumentFragment()`), with `instanceof` answered from nodeType.
+    const nodeInterface = (name, types, create) => {
+        const iface = function (...args) {
+            if (!new.target || !create) throw new TypeError(`Failed to construct '${name}': Illegal constructor`);
+            return create(...args);
+        };
+        Object.defineProperty(iface, "name", { value: name, configurable: true });
+        iface.prototype = Object.create(nodeProto);
+        Object.defineProperty(iface.prototype, "constructor", { value: iface, writable: true, configurable: true });
+        Object.defineProperty(iface, Symbol.hasInstance, {
+            value: (value) => value instanceof Node && types.includes(value.nodeType),
+            configurable: true,
+        });
+        return iface;
+    };
+    globalThis.CharacterData = nodeInterface("CharacterData", [3, 4, 7, 8], null);
+    globalThis.Text = nodeInterface("Text", [3, 4], (data = "") => document.createTextNode(String(data)));
+    globalThis.CDATASection = nodeInterface("CDATASection", [4], null);
+    globalThis.Comment = nodeInterface("Comment", [8], (data = "") => document.createComment(String(data)));
+    globalThis.DocumentFragment = nodeInterface("DocumentFragment", [11], () => document.createDocumentFragment());
+
     for (const name of [
-        "EventTarget", "CharacterData", "Text", "Comment", "DocumentFragment",
+        "EventTarget",
         "Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent",
         "KeyboardEvent", "InputEvent", "FocusEvent",
     ]) {

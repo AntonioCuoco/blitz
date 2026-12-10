@@ -55,6 +55,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/limits.js"),
     "\n",
     include_str!("bootstrap/documents.js"),
+    "\n",
+    include_str!("bootstrap/elements.js"),
     "})();\n",
 );
 
@@ -195,6 +197,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global_fn(context, "__blitz_fetch_sync", 1, fetch::fetch_sync);
     register_global_fn(context, "__blitz_net_available", 0, network::net_available);
     register_global_fn(context, "__blitz_net_start", 4, network::net_start);
+    register_global_fn(context, "__blitz_net_sync", 4, network::net_sync);
     register_global_fn(context, "__blitz_net_abort", 1, network::net_abort);
 
     // CSS property support check, used by the style Proxy's `has` trap

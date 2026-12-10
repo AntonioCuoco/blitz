@@ -139,3 +139,70 @@ fn base_href_resolves_resources_but_not_location() {
     assert!(eval(&mut d, "location.href").contains("page.html"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_maps_resolve_bare_specifiers() {
+    let dir = std::env::temp_dir().join(format!("blitz-importmap-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("vendor").join("ui")).unwrap();
+    std::fs::write(dir.join("vendor").join("lib.js"), "export const name = 'lib';").unwrap();
+    std::fs::write(dir.join("vendor").join("ui").join("button.js"), "export const kind = 'button';").unwrap();
+    let page = url::Url::from_file_path(dir.join("index.html")).unwrap();
+    let html = r#"<script type="importmap">{"imports": {"lib": "./vendor/lib.js", "ui/": "./vendor/ui/"}}</script>
+        <script type="module">import { name } from "lib"; import { kind } from "ui/button.js"; window.result = name + "+" + kind;</script>
+        <script type="module">import "nonmapped"; window.never = 1;</script>"#;
+    let config = DocumentConfig { base_url: Some(page.to_string()), ..Default::default() };
+    let mut d = ScriptDocument::from_html(html, config);
+    d.execute_scripts();
+    let errors = d.take_js_errors();
+    assert_eq!(d.eval_value("window.result").unwrap(), "\"lib+button\"");
+    assert!(errors.iter().any(|e| e.contains("nonmapped") && e.contains("must start with")), "{errors:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn everyday_element_apis() {
+    let mut d = doc(
+        "<head><meta name=description content=vecchio></head><body><form id=f><label for=e>E</label><input id=e name=email type=email required>\
+         <select id=s><option>a</option><option selected>b</option></select></form>\
+         <dialog id=dl></dialog><video id=v></video><canvas id=c></canvas><img id=i width=40 height=30></body>",
+    );
+    assert_eq!(
+        eval(&mut d, "const m = document.querySelector('meta'); m.content = 'nuovo'; m.getAttribute('content')"),
+        "\"nuovo\""
+    );
+    assert_eq!(eval(&mut d, "[e.form === f, f.elements.length, f.elements.email === e, e.labels.length, document.querySelector('label').control === e].join()"), "\"true,2,true,1,true\"");
+    assert_eq!(eval(&mut d, "[e.validity.valueMissing, e.checkValidity(), (e.value = 'x', e.validity.typeMismatch), (e.value = 'a@b.it', f.checkValidity())].join()"), "\"true,false,true,true\"");
+    assert_eq!(eval(&mut d, "[s.selectedIndex, s.options.length, s.options[1].text, s.options[1].index, (s.selectedIndex = 0, s.value)].join()"), "\"1,2,b,1,a\"");
+    assert_eq!(eval(&mut d, "dl.showModal(); const o = dl.open; dl.close('ok'); [o, dl.open, dl.returnValue].join()"), "\"true,false,ok\"");
+    assert_eq!(eval(&mut d, "[v.paused, v.canPlayType('video/mp4') === '', c.getContext('2d'), i.naturalWidth, i.complete].join()"), "\"true,true,,40,true\"");
+    d.eval("v.play().catch(e => { window.playError = e.name })");
+    assert_eq!(eval(&mut d, "window.playError"), "\"NotSupportedError\"");
+    // A template still gives its fragment.
+    assert_eq!(eval(&mut d, "const t = document.createElement('template'); t.innerHTML = '<b>x</b>'; t.content.nodeType"), "11");
+}
+
+#[test]
+fn text_comment_and_fragment_are_constructible() {
+    let mut d = doc("<p id=p></p>");
+    assert_eq!(
+        eval(&mut d, "const t = new Text('ciao'), c = new Comment('n'), f = new DocumentFragment(); f.append(t, c); p.append(f); [t instanceof Text, t instanceof CharacterData, c instanceof Comment, f instanceof DocumentFragment, p instanceof Text, p.textContent, p.childNodes.length].join()"),
+        "\"true,true,true,true,false,ciao,2\""
+    );
+    assert_eq!(eval(&mut d, "try { new Node() } catch (e) { e.message }"), "\"Failed to construct 'Node': Illegal constructor\"");
+}
+
+#[test]
+fn constructable_stylesheets() {
+    let mut d = doc("<p id=p>x</p>");
+    assert_eq!(
+        eval(&mut d, "const s = new CSSStyleSheet(); s.insertRule('p { color: rgb(1, 2, 3) }'); [s instanceof CSSStyleSheet, s.cssRules.length, getComputedStyle(p).color].join()"),
+        "\"true,1,rgb(0, 0, 0)\""
+    );
+    // Adopting it applies it; replaceSync rewrites it.
+    assert_eq!(eval(&mut d, "document.adoptedStyleSheets = [s]; getComputedStyle(p).color"), "\"rgb(1, 2, 3)\"");
+    assert_eq!(eval(&mut d, "s.replaceSync('p { color: rgb(4, 5, 6) }'); getComputedStyle(p).color"), "\"rgb(4, 5, 6)\"");
+    assert_eq!(eval(&mut d, "document.adoptedStyleSheets = []; getComputedStyle(p).color"), "\"rgb(0, 0, 0)\"");
+    // GitHub's selector check: an invalid selector throws.
+    assert_eq!(eval(&mut d, "try { new CSSStyleSheet().insertRule(':::bad {}'); 'accepted' } catch (e) { 'rejected' }"), "\"rejected\"");
+}
+

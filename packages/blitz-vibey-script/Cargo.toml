@@ -37,6 +37,8 @@ style = { workspace = true }
 keyboard-types = { workspace = true }
 log = "0.4"
 url = { workspace = true }
+# Import maps (`<script type="importmap">`)
+serde_json = { workspace = true }
 data-url = { workspace = true }
 # Randomness for `crypto.getRandomValues` / `crypto.randomUUID`
 getrandom = "0.4"

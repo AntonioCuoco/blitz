@@ -22,6 +22,8 @@ use crate::state::ConsoleMessage;
 /// A `<script>` element found in the document
 struct PendingScript {
     node_id: blitz_dom::NodeId,
+    /// `<script type="importmap">`: registered, not executed.
+    is_import_map: bool,
     src: Option<String>,
     inline_text: String,
     is_module: bool,
@@ -206,6 +208,10 @@ impl ScriptDocument {
         crate::runtime::scripts::mark_started(&self.runtime.ctx, root);
 
         for script in self.collect_scripts() {
+            if script.is_import_map {
+                self.runtime.add_import_map(&script.inline_text);
+                continue;
+            }
             // HTML named element access: elements with ids are exposed as globals
             self.runtime.sync_named_element_globals();
             let (code, url) = match script.src {
@@ -405,11 +411,12 @@ impl ScriptDocument {
                         .to_ascii_lowercase();
                     let is_js = matches!(
                         script_type.as_str(),
-                        "" | "text/javascript" | "application/javascript" | "module"
+                        "" | "text/javascript" | "application/javascript" | "module" | "importmap"
                     );
                     if is_js {
                         scripts.push(PendingScript {
                             node_id,
+                            is_import_map: script_type == "importmap",
                             src: element
                                 .attr(blitz_dom::local_name!("src"))
                                 .map(str::to_string),

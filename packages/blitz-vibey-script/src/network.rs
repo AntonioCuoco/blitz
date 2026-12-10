@@ -41,6 +41,16 @@ pub trait ScriptNetwork: 'static {
     /// network error) is known: from any thread, now or later. Dropping
     /// `reply` without answering reports a network error.
     fn start(&self, request: HttpRequest, reply: NetworkReply);
+
+    /// Run `request` and wait for the response, for synchronous
+    /// `XMLHttpRequest` (`open(method, url, false)`), which blocks the page
+    /// like it does in browsers. `None` if this network cannot block; then
+    /// synchronous requests only support GET and HEAD, through the
+    /// document's [`ScriptFetcher`](crate::ScriptFetcher).
+    fn request_blocking(&self, request: HttpRequest) -> Option<Result<HttpResponse, String>> {
+        let _ = request;
+        None
+    }
 }
 
 pub(crate) type NetResult = Result<HttpResponse, String>;
