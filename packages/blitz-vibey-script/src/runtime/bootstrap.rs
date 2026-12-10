@@ -57,6 +57,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/documents.js"),
     "\n",
     include_str!("bootstrap/elements.js"),
+    "
+",
+    include_str!("bootstrap/platform.js"),
     "})();\n",
 );
 

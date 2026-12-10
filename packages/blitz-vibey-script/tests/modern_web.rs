@@ -235,3 +235,25 @@ fn template_inner_html_fills_its_content() {
     );
     assert_eq!(eval(&mut d, "p.appendChild(t.content); p.querySelectorAll('path').length"), "1");
 }
+
+#[test]
+fn platform_apis_found_missing_by_the_inventory() {
+    let mut d = doc("<p id=p>uno <b>due</b> tre</p><script id=s>document.write('<i id=w>scritto</i><script>window.fromWrite = 1<' + '/script>')</script><div id=after></div>");
+    // document.write during parsing: right after the script, and its scripts run.
+    assert_eq!(eval(&mut d, "[s.nextElementSibling.id, typeof window.fromWrite].join()"), "\"w,number\"");
+    // After loading it is ignored instead of wiping the page.
+    assert_eq!(eval(&mut d, "document.write('<h1>via</h1>'); document.querySelectorAll('p').length"), "1");
+    // Range
+    assert_eq!(
+        eval(&mut d, "const r = document.createRange(); r.selectNodeContents(p); const f = r.createContextualFragment('<u>x</u>'); [r.toString(), r.collapsed, f.firstChild.nodeName, typeof r.getBoundingClientRect().width].join('|')"),
+        "\"uno due tre|false|U|number\""
+    );
+    // Blob URLs, SHA-256, captureStackTrace, Array.fromAsync, events
+    d.eval("const u = URL.createObjectURL(new Blob(['ciao'])); fetch(u).then(r => r.text()).then(t => { window.blobText = t }); \
+            crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')).then(b => { window.hash = [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('') }); \
+            Array.fromAsync([1, Promise.resolve(2)]).then(a => { window.arr = a.join() })");
+    assert_eq!(eval(&mut d, "blobText + ' ' + arr"), "\"ciao 1,2\"");
+    assert_eq!(eval(&mut d, "hash"), "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"");
+    assert_eq!(eval(&mut d, "const o = {}; Error.captureStackTrace(o); typeof o.stack"), "\"string\"");
+    assert_eq!(eval(&mut d, "new TransitionEvent('transitionend', { propertyName: 'opacity' }).propertyName + typeof TouchEvent + typeof trustedTypes.createPolicy"), "\"opacityfunctionfunction\"");
+}
