@@ -46,6 +46,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/streams.js"),
     "
 ",
+    include_str!("bootstrap/indexeddb.js"),
+    "
+",
     include_str!("bootstrap/network.js"),
     "
 ",
