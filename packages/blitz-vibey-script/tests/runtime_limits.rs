@@ -126,7 +126,7 @@ fn endless_promise_chains_are_cut_off() {
     let mut doc = doc();
     let start = std::time::Instant::now();
     doc.eval("globalThis.n = 0; function f() { n++; Promise.resolve().then(f) } f()");
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(start.elapsed() < std::time::Duration::from_secs(15));
     let errors = doc.take_js_errors();
     assert!(
         errors.iter().any(|e| e.contains("promise callbacks")),

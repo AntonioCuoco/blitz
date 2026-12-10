@@ -21,7 +21,7 @@ use boa_engine::{Context, JsResult};
 use web_time::{Duration, Instant};
 
 /// The longest a single drain of the job queue may run.
-pub(crate) const MAX_DRAIN: Duration = Duration::from_secs(2);
+pub(crate) const MAX_DRAIN: Duration = Duration::from_secs(8);
 
 pub(crate) struct BudgetJobExecutor {
     inner: Rc<SimpleJobExecutor>,

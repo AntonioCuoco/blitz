@@ -22,7 +22,13 @@
     Object.defineProperty(nodeProto, Symbol.toStringTag, {
         configurable: true,
         get() {
-            switch (this && this.nodeType) {
+            let type;
+            try {
+                type = this && this.nodeType;
+            } catch (e) {
+                return (this.constructor && this.constructor.name) || "Node";
+            }
+            switch (type) {
                 case 3: return "Text";
                 case 4: return "CDATASection";
                 case 7: return "ProcessingInstruction";
@@ -51,7 +57,16 @@
     }
     if (typeof globalThis.DocumentType === "undefined") {
         const iface = makeInterface("DocumentType", Object.create(nodeProto));
-        Object.defineProperty(iface, Symbol.hasInstance, { value: (v) => v instanceof Node && v.nodeType === 10, configurable: true });
+        Object.defineProperty(iface, Symbol.hasInstance, {
+            value: (v) => {
+                try {
+                    return v instanceof Node && v.nodeType === 10;
+                } catch (e) {
+                    return false;
+                }
+            },
+            configurable: true,
+        });
         globalThis.DocumentType = iface;
     }
     globalThis.Document = makeInterface("Document", documentProto);
@@ -82,7 +97,14 @@
         iface.prototype = Object.create(nodeProto);
         Object.defineProperty(iface.prototype, "constructor", { value: iface, writable: true, configurable: true });
         Object.defineProperty(iface, Symbol.hasInstance, {
-            value: (value) => value instanceof Node && types.includes(value.nodeType),
+            value: (value) => {
+                if (!(value instanceof Node)) return false;
+                try {
+                    return types.includes(value.nodeType);
+                } catch (e) {
+                    return false;
+                }
+            },
             configurable: true,
         });
         return iface;
@@ -119,10 +141,15 @@
             const set = tags && new Set(tags);
             const iface = makeInterface(name, Object.create(elementProto));
             Object.defineProperty(iface, Symbol.hasInstance, {
-                value: (value) =>
-                    value instanceof Element &&
-                    (namespace === null || value.namespaceURI === namespace) &&
-                    (!set || set.has(value.localName)),
+                value: (value) => {
+                    if (!(value instanceof Element)) return false;
+                    // Prototypes inherit from Element but are not elements.
+                    try {
+                        return (namespace === null || value.namespaceURI === namespace) && (!set || set.has(value.localName));
+                    } catch (e) {
+                        return false;
+                    }
+                },
                 configurable: true,
             });
             return iface;
@@ -182,10 +209,22 @@
         for (const [name, tags] of Object.entries(svgInterfaces)) {
             for (const tag of tags || []) svgNames.set(tag, name);
         }
+        // Prototypes that inherit from elements (`class X extends HTMLElement`,
+        // the interfaces' own prototypes) are not nodes: they report their
+        // constructor's name, as in browsers, instead of reading node data.
+        const notANode = (value) => {
+            try {
+                value.nodeType;
+                return false;
+            } catch (e) {
+                return true;
+            }
+        };
         Object.defineProperty(elementProto, Symbol.toStringTag, {
             configurable: true,
             get() {
                 if (this === elementProto) return "Element";
+                if (notANode(this)) return (this.constructor && this.constructor.name) || "HTMLElement";
                 if (this.localName === "#document-fragment") return "DocumentFragment";
                 if (this.namespaceURI === SVG_NS) return svgNames.get(this.localName) || "SVGElement";
                 if (this.namespaceURI !== HTML_NS) return "Element";

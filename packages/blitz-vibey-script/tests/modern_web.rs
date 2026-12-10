@@ -206,3 +206,20 @@ fn constructable_stylesheets() {
     assert_eq!(eval(&mut d, "try { new CSSStyleSheet().insertRule(':::bad {}'); 'accepted' } catch (e) { 'rejected' }"), "\"rejected\"");
 }
 
+
+#[test]
+fn element_prototypes_do_not_throw() {
+    // Libraries inspect prototypes of custom element classes: reading their
+    // members or their toString must not throw "this is not a DOM node".
+    let mut d = doc("<p>x</p>");
+    assert_eq!(
+        eval(&mut d, "class XCard extends HTMLElement {}; [Object.prototype.toString.call(XCard.prototype), Object.prototype.toString.call(HTMLDivElement.prototype), XCard.prototype.form, XCard.prototype.validity, String(XCard.prototype.paused)].join()"),
+        "\"[object XCard],[object HTMLDivElement],,,undefined\""
+    );
+    assert_eq!(
+        eval(&mut d, "[HTMLFormElement.prototype instanceof HTMLFormElement, XCard.prototype instanceof HTMLDivElement, Text.prototype instanceof Text].join()"),
+        "\"false,false,false\""
+    );
+    // GitHub's feature check.
+    assert_eq!(eval(&mut d, "typeof HTMLFormElement.prototype.requestSubmit"), "\"function\"");
+}

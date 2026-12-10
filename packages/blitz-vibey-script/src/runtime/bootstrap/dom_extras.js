@@ -624,7 +624,15 @@
         };
         for (const [name, fn] of [["submit", formSubmit], ["requestSubmit", formRequestSubmit]]) {
             Object.defineProperty(elementProto, name, {
-                get() { return this.localName === "form" ? fn : undefined; },
+                get() {
+                    // On a prototype (`HTMLFormElement.prototype.requestSubmit`,
+                    // a common feature check) there is no element to ask.
+                    try {
+                        return this.localName === "form" ? fn : undefined;
+                    } catch (e) {
+                        return fn;
+                    }
+                },
                 configurable: true,
             });
         }

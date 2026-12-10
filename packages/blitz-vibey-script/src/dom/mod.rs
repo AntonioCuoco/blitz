@@ -213,6 +213,54 @@ pub(crate) fn to_rust_string(value: &JsValue, context: &mut Context) -> JsResult
 pub(crate) type NativeFnPtr = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
 /// Define a method on a prototype object
+/// A DOM native that, when called on something that is not a DOM node, says
+/// which function it was and what it was called on, like browsers do
+/// ("Failed to execute 'querySelector' on 'Element'"). Boa's message alone
+/// ("`this` is not a DOM node") does not tell where to look in a large page.
+fn named_native(name: &str, body: NativeFnPtr) -> NativeFunction {
+    // DOM member names are a fixed set, registered once per runtime.
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    NativeFunction::from_copy_closure(move |this, args, context| {
+        body(this, args, context).map_err(|error| {
+            let not_a_node = error
+                .as_native()
+                .is_some_and(|native| native.message() == "`this` is not a DOM node");
+            if !not_a_node {
+                return error;
+            }
+            let what = describe_receiver(this, context);
+            JsNativeError::typ()
+                .with_message(format!("Failed to execute '{name}': `this` is not a DOM node (it is {what})"))
+                .into()
+        })
+    })
+}
+
+/// What a non-node `this` is, for error messages (without running page code).
+fn describe_receiver(this: &JsValue, context: &mut Context) -> String {
+    match this.as_object() {
+        None => this.type_of().to_string(),
+        Some(object) if object.is::<boa_engine::builtins::proxy::Proxy>() => {
+            "a Proxy (e.g. a framework's reactive wrapper around an element)".to_string()
+        }
+        Some(object) if object.is_callable() => "a function".to_string(),
+        Some(object) => {
+            // The class it belongs to (e.g. a custom element's prototype).
+            let class = object
+                .get(boa_engine::js_string!("constructor"), context)
+                .ok()
+                .and_then(|c| c.as_object())
+                .and_then(|c| c.get(boa_engine::js_string!("name"), context).ok())
+                .and_then(|n| n.as_string().map(|s| s.to_std_string_lossy()))
+                .filter(|n| !n.is_empty());
+            match class {
+                Some(class) => format!("an object of class {class} that is not a node, such as its prototype"),
+                None => "an object that is not a node".to_string(),
+            }
+        }
+    }
+}
+
 pub(crate) fn define_method(
     obj: &JsObject,
     name: &str,
@@ -220,7 +268,7 @@ pub(crate) fn define_method(
     body: NativeFnPtr,
     context: &mut Context,
 ) {
-    let function = FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(body))
+    let function = FunctionObjectBuilder::new(context.realm(), named_native(name, body))
         .name(JsString::from(name))
         .length(length)
         .build();
@@ -246,13 +294,13 @@ pub(crate) fn define_accessor(
     context: &mut Context,
 ) {
     let getter = getter.map(|g| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(g))
+        FunctionObjectBuilder::new(context.realm(), named_native(name, g))
             .name(JsString::from(format!("get {name}")))
             .length(0)
             .build()
     });
     let setter = setter.map(|s| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(s))
+        FunctionObjectBuilder::new(context.realm(), named_native(name, s))
             .name(JsString::from(format!("set {name}")))
             .length(1)
             .build()

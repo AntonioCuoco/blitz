@@ -12,8 +12,16 @@
     const defineIfMissing = (name, descriptor) => {
         if (!Object.prototype.hasOwnProperty.call(elementProto, name)) define(name, descriptor);
     };
-    const tag = (el) => el.localName;
-    const is = (el, ...tags) => tags.includes(el.localName);
+    // The element's tag, or "" for objects that only inherit from elements
+    // (prototypes of custom element classes): their members must not throw.
+    const tag = (el) => {
+        try {
+            return el.localName;
+        } catch (e) {
+            return "";
+        }
+    };
+    const is = (el, ...tags) => tags.includes(tag(el));
 
     // `content`: a <template>'s fragment, otherwise the `content` attribute
     // (<meta content>). It was read-only for every element.
