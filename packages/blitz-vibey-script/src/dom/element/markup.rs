@@ -101,10 +101,15 @@ pub(super) fn set_inner_html(
         mutr.remove_node(child_id);
     }
     mutr.set_inner_html(node_id, &html);
+    let children = mutr.child_ids(node_id);
     drop(mutr);
     drop(doc);
-    // Scripts created by innerHTML never run (HTML spec).
-    crate::runtime::scripts::mark_started(&ctx, node_id);
+    // Scripts created by innerHTML never run (HTML spec). Only those inside
+    // the new content: a `<script>` whose own innerHTML is set (Next.js's
+    // <Script>) still runs when it is inserted.
+    for child in children {
+        crate::runtime::scripts::mark_started(&ctx, child);
+    }
     Ok(JsValue::undefined())
 }
 

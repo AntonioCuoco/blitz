@@ -226,7 +226,19 @@ impl Node {
 
         match &self.data {
             NodeData::Document(_) => {}
-            NodeData::Comment { .. } => {}
+            NodeData::Comment { contents } => {
+                if matches!(style, OutputStyle::Pretty) {
+                    for _ in 0..nesting {
+                        writer.push_str(INDENT);
+                    }
+                }
+                writer.push_str("<!--");
+                writer.push_str(contents);
+                writer.push_str("-->");
+                if matches!(style, OutputStyle::Pretty) {
+                    writer.push('\n');
+                }
+            }
             NodeData::AnonymousBlock(_) => {}
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {

@@ -595,4 +595,20 @@
         }[name];
         defineGlobal(name, ctor);
     }
+
+    // console.error/warn with an Error also print its stack, as browser
+    // consoles do (sites such as React report caught errors this way).
+    if (globalThis.console) {
+        for (const level of ["error", "warn"]) {
+            const original = console[level];
+            if (typeof original !== "function") continue;
+            console[level] = function (...args) {
+                const stacks = [];
+                for (const arg of args) {
+                    if (arg instanceof Error && typeof arg.stack === "string" && arg.stack.trim()) stacks.push(arg.stack.replace(/\s+$/, ""));
+                }
+                return stacks.length ? original.call(this, ...args, "\n" + stacks.join("\n")) : original.apply(this, args);
+            };
+        }
+    }
 })();

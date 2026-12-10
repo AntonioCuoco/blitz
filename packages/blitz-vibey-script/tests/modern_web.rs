@@ -317,3 +317,27 @@ fn attributes_are_live() {
         "\"true,4,1,b,true,2,1,b\""
     );
 }
+
+#[test]
+fn comments_keep_their_text() {
+    // React's hydration markers live in comments: `<!--$-->`, `<!--/$-->`, `<!-- -->`.
+    let mut d = doc("<div id=a><!--$-->ciao<!-- -->mondo<!--/$--></div>");
+    assert_eq!(
+        eval(&mut d, "const a = document.getElementById('a'); const c = document.createComment('x'); a.append(c); c.data += 'y'; \
+            [[...a.childNodes].filter(n => n.nodeType === 8).map(n => n.data).join('|'), c.textContent, a.textContent, a.innerHTML].join(' ')"),
+        "\"$| |/$|xy xy ciaomondo <!--$-->ciao<!-- -->mondo<!--/$--><!--xy-->\""
+    );
+}
+
+#[test]
+fn inserted_inline_scripts_run_at_once() {
+    // Next.js's <Script> appends an inline script and the next effect uses what it set.
+    let mut d = doc("<p>x</p>");
+    assert_eq!(
+        eval(&mut d, "const s = document.createElement('script'); s.innerHTML = 'window.subito = (window.subito || []); window.order = (window.order || \"\") + \"s\"'; \
+            document.body.appendChild(s); window.order += 'a'; const f = document.createDocumentFragment(); const t = document.createElement('script'); t.text = 'window.order += \"f\"'; f.append(t); document.head.append(f); \
+            const detached = document.createElement('div'); const u = document.createElement('script'); u.text = 'window.order += \"x\"'; detached.append(u); \
+            [Array.isArray(window.subito), window.order, document.currentScript].join()"),
+        "\"true,saf,\""
+    );
+}

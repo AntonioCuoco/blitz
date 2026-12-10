@@ -14,6 +14,31 @@ use super::{
 };
 use crate::state::Listener;
 
+/// The insertion methods: after inserting, they run the inline scripts they
+/// connected, as browsers do inside `appendChild` and friends.
+macro_rules! inserting {
+    ($($vis:vis $name:ident => $inner:ident),* $(,)?) => {$(
+        $vis fn $name(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+            let ctx = dom_ctx(context)?;
+            let seq = ctx.state.borrow().mutation_log.next_seq();
+            let result = $inner(this, args, context)?;
+            crate::runtime::scripts::run_inline_scripts_now(&ctx, seq, context);
+            Ok(result)
+        }
+    )*};
+}
+inserting!(
+    append_child => append_child_nodes,
+    insert_before => insert_before_nodes,
+    replace_child => replace_child_nodes,
+    pub(crate) append => append_nodes,
+    pub(crate) prepend => prepend_nodes,
+    pub(crate) replace_children => replace_children_nodes,
+    before => before_nodes,
+    after => after_nodes,
+    replace_with => replace_with_nodes,
+);
+
 pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nodeType", Some(node_type), None, context);
     define_accessor(proto, "nodeName", Some(node_name), None, context);
@@ -235,10 +260,11 @@ pub(crate) fn text_content(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let doc = ctx.doc.borrow();
-    let text = doc
-        .get_node(node_id)
-        .map(|node| node.text_content())
-        .unwrap_or_default();
+    let text = match doc.get_node(node_id).map(|node| (&node.data, node)) {
+        Some((NodeData::Comment { contents }, _)) => contents.clone(),
+        Some((_, node)) => node.text_content(),
+        None => String::new(),
+    };
     Ok(js_str(&text))
 }
 
@@ -283,7 +309,8 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
     let doc = ctx.doc.borrow();
     match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Text(data)) => Ok(js_str(&data.content)),
-        Some(NodeData::Comment { .. }) => Ok(js_str("")),
+        // The text of a comment: React finds its markers (`$`, `/$`, `$?`) by it.
+        Some(NodeData::Comment { contents }) => Ok(js_str(contents)),
         _ => Ok(JsValue::null()),
     }
 }
@@ -307,7 +334,7 @@ fn arg_node_id(args: &[JsValue], index: usize) -> JsResult<NodeId> {
     })
 }
 
-fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn append_child_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
@@ -327,7 +354,7 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     Ok(args[0].clone())
 }
 
-fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn insert_before_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let new_id = arg_node_id(args, 0)?;
@@ -373,7 +400,7 @@ fn remove_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     Ok(args[0].clone())
 }
 
-fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn replace_child_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let new_id = arg_node_id(args, 0)?;
@@ -562,7 +589,7 @@ fn detach_all(mutr: &mut blitz_dom::DocumentMutator<'_>, node_ids: &[NodeId]) {
     }
 }
 
-pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn append_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
@@ -572,7 +599,7 @@ pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) ->
     Ok(JsValue::undefined())
 }
 
-pub(crate) fn prepend(
+pub(crate) fn prepend_nodes(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -586,7 +613,7 @@ pub(crate) fn prepend(
     Ok(JsValue::undefined())
 }
 
-pub(crate) fn replace_children(
+pub(crate) fn replace_children_nodes(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -600,7 +627,7 @@ pub(crate) fn replace_children(
     Ok(JsValue::undefined())
 }
 
-fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn before_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
@@ -612,7 +639,7 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     Ok(JsValue::undefined())
 }
 
-fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn after_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
@@ -624,7 +651,7 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     Ok(JsValue::undefined())
 }
 
-fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn replace_with_nodes(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;

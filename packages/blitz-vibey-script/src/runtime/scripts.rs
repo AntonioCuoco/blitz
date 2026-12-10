@@ -97,6 +97,65 @@ pub(crate) fn queue_inserted_scripts(ctx: &DomCtx, inserted: &[NodeId]) {
     }
 }
 
+/// Run, right away, the inline classic `<script>`s that the insertion which
+/// made the records from `seq` on connected to the document. Browsers run
+/// such scripts inside `appendChild`; code right after the insertion relies
+/// on them (Next.js's `<Script>` sets globals that the next effect uses).
+/// External and module scripts still run at the next checkpoint.
+pub(crate) fn run_inline_scripts_now(ctx: &DomCtx, seq: u64, context: &mut boa_engine::Context) {
+    let inserted = ctx.state.borrow().mutation_log.inserted_since(seq);
+    if inserted.is_empty() {
+        return;
+    }
+    let found: Vec<(NodeId, String)> = {
+        let doc = ctx.doc.borrow();
+        let root = doc.root_node().id;
+        let connected = |mut id: NodeId| loop {
+            if id == root {
+                return true;
+            }
+            match doc.get_node(id).and_then(|n| n.parent) {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        };
+        let state = ctx.state.borrow();
+        let mut found = Vec::new();
+        for &start in &inserted {
+            let mut stack = vec![start];
+            while let Some(id) = stack.pop() {
+                let Some(node) = doc.get_node(id) else { continue };
+                if let Some(element) = node.element_data() {
+                    if element.name.local == local_name!("script")
+                        && script_kind(element) == ScriptKind::Classic
+                        && element.attr(local_name!("src")).is_none()
+                        && !state.started_scripts.contains(&id)
+                    {
+                        let text = node.text_content();
+                        if !text.trim().is_empty() && connected(id) {
+                            found.push((id, text));
+                        }
+                    }
+                }
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        found
+    };
+    for (id, text) in found {
+        if !ctx.state.borrow_mut().started_scripts.insert(id) {
+            continue;
+        }
+        let previous = std::mem::replace(&mut ctx.state.borrow_mut().current_script, Some(id));
+        let source = boa_engine::Source::from_reader(text.as_bytes(), Some(std::path::Path::new("<inserted script>")));
+        let result = crate::limits::check_source(&text).and_then(|()| context.eval(source));
+        ctx.state.borrow_mut().current_script = previous;
+        if let Err(error) = result {
+            super::events::report_js_error(ctx, context, "<inserted script>", &error);
+        }
+    }
+}
+
 impl ScriptRuntime {
     /// Run the inserted scripts queued by [`queue_inserted_scripts`], in
     /// insertion order. Returns `true` if any ran.

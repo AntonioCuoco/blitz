@@ -65,8 +65,23 @@ impl MutationLog {
     }
 
     /// The sequence number the next record will get
-    fn next_seq(&self) -> u64 {
+    pub(crate) fn next_seq(&self) -> u64 {
         self.0.lock().unwrap().next_seq
+    }
+
+    /// The nodes inserted by records numbered `seq` or later (still buffered).
+    pub(crate) fn inserted_since(&self, seq: u64) -> Vec<NodeId> {
+        self.0
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|(s, _)| *s >= seq)
+            .filter_map(|(_, record)| match record {
+                MutationRecord::NodeInserted(NodeInserted { node_id, .. }) => Some(*node_id),
+                _ => None,
+            })
+            .collect()
     }
 }
 
