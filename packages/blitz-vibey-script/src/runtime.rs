@@ -19,6 +19,7 @@ use events::report_js_error;
 use modules::BlitzModuleLoader;
 
 mod bootstrap;
+pub(crate) mod canvas;
 mod compression;
 mod css;
 mod events;

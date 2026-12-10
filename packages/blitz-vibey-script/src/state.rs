@@ -98,6 +98,8 @@ pub(crate) struct RuntimeState {
     pub timers: TimerQueue,
     /// The clock driving timer deadlines and `Date`
     pub clock: ScriptClock,
+    /// The pixels of `<canvas>` elements with a 2D context
+    pub canvases: crate::runtime::canvas::Canvases,
     /// The time origin for `performance.now()`
     pub time_origin: TimeOrigin,
     /// DOM mutations made since they were last processed, shared with the

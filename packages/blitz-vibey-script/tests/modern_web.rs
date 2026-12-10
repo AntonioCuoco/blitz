@@ -174,7 +174,7 @@ fn everyday_element_apis() {
     assert_eq!(eval(&mut d, "[e.validity.valueMissing, e.checkValidity(), (e.value = 'x', e.validity.typeMismatch), (e.value = 'a@b.it', f.checkValidity())].join()"), "\"true,false,true,true\"");
     assert_eq!(eval(&mut d, "[s.selectedIndex, s.options.length, s.options[1].text, s.options[1].index, (s.selectedIndex = 0, s.value)].join()"), "\"1,2,b,1,a\"");
     assert_eq!(eval(&mut d, "dl.showModal(); const o = dl.open; dl.close('ok'); [o, dl.open, dl.returnValue].join()"), "\"true,false,ok\"");
-    assert_eq!(eval(&mut d, "[v.paused, v.canPlayType('video/mp4') === '', c.getContext('2d'), i.naturalWidth, i.complete].join()"), "\"true,true,,40,true\"");
+    assert_eq!(eval(&mut d, "[v.paused, v.canPlayType('video/mp4') === '', String(c.getContext('2d')), i.naturalWidth, i.complete].join()"), "\"true,true,[object CanvasRenderingContext2D],40,true\"");
     d.eval("v.play().catch(e => { window.playError = e.name })");
     assert_eq!(eval(&mut d, "window.playError"), "\"NotSupportedError\"");
     // A template still gives its fragment.

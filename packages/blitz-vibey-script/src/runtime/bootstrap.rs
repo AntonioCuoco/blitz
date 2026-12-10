@@ -69,6 +69,9 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "
 ",
     include_str!("bootstrap/workers.js"),
+    "
+",
+    include_str!("bootstrap/canvas.js"),
     "})();\n",
 );
 
@@ -192,6 +195,20 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // `CompressionStream` / `DecompressionStream` (streams.js)
     register_global_fn(context, "__blitz_compress", 2, super::compression::compress);
     register_global_fn(context, "__blitz_decompress", 2, super::compression::decompress);
+    // `<canvas>` 2D (canvas.js)
+    register_global_fn(context, "__blitz_canvas_init", 3, super::canvas::init);
+    register_global_fn(context, "__blitz_canvas_fill", 7, super::canvas::fill);
+    register_global_fn(context, "__blitz_canvas_stroke", 8, super::canvas::stroke);
+    register_global_fn(context, "__blitz_canvas_clip", 3, super::canvas::clip);
+    register_global_fn(context, "__blitz_canvas_save", 1, super::canvas::save);
+    register_global_fn(context, "__blitz_canvas_restore", 2, super::canvas::restore);
+    register_global_fn(context, "__blitz_canvas_draw_image", 9, super::canvas::draw_image);
+    register_global_fn(context, "__blitz_canvas_get_image_data", 5, super::canvas::get_image_data);
+    register_global_fn(context, "__blitz_canvas_put_image_data", 10, super::canvas::put_image_data);
+    register_global_fn(context, "__blitz_canvas_png", 1, super::canvas::png);
+    register_global_fn(context, "__blitz_canvas_measure_text", 3, super::canvas::measure_text);
+    register_global_fn(context, "__blitz_canvas_text", 9, super::canvas::text);
+    register_global_fn(context, "__blitz_canvas_source_size", 1, super::canvas::source_size);
 
     // `MutationObserver` (see the bootstrap): opt in to mutation delivery
     register_global_fn(

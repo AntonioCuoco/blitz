@@ -544,6 +544,8 @@ impl Document for ScriptDocument {
 
         ran |= self.runtime.deliver_network_responses();
         ran |= self.runtime.run_due_timers();
+        // Canvas pixels drawn by scripts become visible
+        ran |= crate::runtime::canvas::flush(&self.runtime.ctx);
         ran |= self.runtime.fire_link_loads();
 
         // Deliver mutations made outside of script (e.g. by the embedder) to

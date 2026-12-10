@@ -2645,6 +2645,29 @@ impl BaseDocument {
             .and_then(|el| el.sub_doc_data_mut())
     }
 
+    /// The font collection used for text layout, for code that lays out
+    /// text itself (the canvas 2D context of blitz-vibey-script).
+    pub fn font_ctx(&self) -> Arc<Mutex<parley::FontContext>> {
+        self.font_ctx.clone()
+    }
+
+    /// Show `image` as the content of an element (as if it were an `<img>`
+    /// that loaded it), or remove it with `None`. Used for `<canvas>` pixels.
+    pub fn set_element_image(&mut self, node_id: NodeId, image: Option<ImageData>) {
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
+        let Some(element) = node.element_data_mut() else {
+            return;
+        };
+        element.special_data = match image {
+            Some(image) => SpecialElementData::Image(Box::new(image)),
+            None => SpecialElementData::None,
+        };
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+    }
+
     /// The time of the current frame, as set by [`set_frame_time`](Self::set_frame_time)
     pub fn frame_time(&self) -> Timestamp {
         self.frame_time
