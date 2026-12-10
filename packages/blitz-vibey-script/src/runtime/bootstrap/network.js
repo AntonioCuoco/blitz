@@ -18,11 +18,20 @@
         const readAllBytes = (stream) => {
             const reader = stream.getReader();
             const parts = [];
+            let total = 0;
             const next = () => reader.read().then(({ value, done }) => {
                 if (done) return concatBytes(parts);
-                if (value instanceof ArrayBuffer) parts.push(new Uint8Array(value));
-                else if (ArrayBuffer.isView(value)) parts.push(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+                let bytes;
+                if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+                else if (ArrayBuffer.isView(value)) bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
                 else throw new TypeError("Body stream chunks must be Uint8Array");
+                // A body that never ends would use up the memory.
+                total += bytes.length;
+                if (total > 512 * 1024 * 1024) {
+                    reader.cancel().catch(() => {});
+                    throw new RangeError("The body is too large to read at once");
+                }
+                parts.push(bytes);
                 return next();
             });
             return next();
