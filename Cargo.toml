@@ -29,7 +29,7 @@ members = [
     "examples/wgpu_texture",
     "examples/wasm_hello",
 ]
-exclude = ["sites"]
+exclude = ["sites", "vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -337,3 +337,7 @@ wgpu_context = { workspace = true }
 # [patch."https://github.com/linebender/parley"]
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
+
+# Boa con la correzione di Iris per `this` nelle frecce annidate (vendor/boa_ast/PATCH.md).
+[patch."https://github.com/DioxusLabs/boa"]
+boa_ast = { path = "vendor/boa_ast" }

@@ -149,7 +149,16 @@ fn head(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValu
 fn active_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
-    let focus_id = ctx.doc.borrow().get_focussed_node_id();
+    // With nothing focused it is the body (or the root element), as in
+    // browsers. Blitz reports the root element (or the document) then.
+    let focus_id = {
+        let doc = ctx.doc.borrow();
+        let root = doc.try_root_element().map(|root| root.id);
+        doc.get_focussed_node_id()
+            .filter(|&id| Some(id) != root && doc.get_node(id).is_some_and(|node| !matches!(node.data, blitz_dom::node::NodeData::Document(..))))
+            .or_else(|| doc.find_body_node().map(|node| node.id))
+            .or_else(|| doc.try_root_element().map(|root| root.id))
+    };
     Ok(node_or_null(&ctx, focus_id, context))
 }
 

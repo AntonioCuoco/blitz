@@ -170,9 +170,21 @@ impl ScriptRuntime {
         if !document_may_load(base.as_ref(), &url) {
             return Err(format!("failed to fetch script {url}: not allowed to load local resource"));
         }
+        if url.scheme() == "blob" {
+            return self.blob_text(&url).map(|code| (code, url.clone())).ok_or_else(|| format!("failed to fetch script {url}: no such blob"));
+        }
         let fetcher = fetcher.ok_or_else(|| format!("failed to fetch script {url}: no fetcher"))?;
         let code = fetcher.borrow().fetch(&url).map_err(|e| format!("failed to fetch script {url}: {e}"))?;
         Ok((code, url))
+    }
+
+    /// The text of a `blob:` URL made by `URL.createObjectURL` in this page.
+    fn blob_text(&mut self, url: &Url) -> Option<String> {
+        let context = &mut self.context;
+        let read = context.global_object().get(boa_engine::js_string!("__blitz_blob_text"), context).ok()?;
+        let read = read.as_callable()?;
+        let text = read.call(&boa_engine::JsValue::undefined(), &[boa_engine::JsString::from(url.as_str()).into()], context).ok()?;
+        text.as_string().map(|s| s.to_std_string_escaped())
     }
 
     /// Dispatch a non-bubbling `load`/`error` event at a script element.

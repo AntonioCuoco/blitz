@@ -11,7 +11,6 @@
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
         const blobBytes = globalThis.__blitz_blob_bytes;
-        delete globalThis.__blitz_blob_bytes;
 
         // Requests waiting for `__blitz_net_complete`, by id
         const pending = new Map();

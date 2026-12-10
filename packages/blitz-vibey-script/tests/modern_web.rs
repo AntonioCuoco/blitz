@@ -257,3 +257,51 @@ fn platform_apis_found_missing_by_the_inventory() {
     assert_eq!(eval(&mut d, "const o = {}; Error.captureStackTrace(o); typeof o.stack"), "\"string\"");
     assert_eq!(eval(&mut d, "new TransitionEvent('transitionend', { propertyName: 'opacity' }).propertyName + typeof TouchEvent + typeof trustedTypes.createPolicy"), "\"opacityfunctionfunction\"");
 }
+
+#[test]
+fn parent_element_stops_at_the_document() {
+    // With nothing focused, activeElement is the body (Apple climbs from it).
+    assert_eq!(eval(&mut doc("<p>x</p>"), "document.activeElement.nodeName"), "\"BODY\"");
+    // Google climbs with `parentElement` calling `hasAttribute` until null.
+    let mut d = doc("<div id=a><span id=b></span></div>");
+    assert_eq!(
+        eval(&mut d, "[document.documentElement.parentElement, document.documentElement.parentNode === document, b.parentElement.id].join('|')"),
+        "\"|true|a\""
+    );
+    assert_eq!(
+        eval(&mut d, "const f = document.createDocumentFragment(); const s = document.createElement('i'); f.append(s); String(s.parentElement) + ' ' + (s.parentNode === f)"),
+        "\"null true\""
+    );
+    assert_eq!(
+        eval(&mut d, "let c = b, n = 0; while (c) { c.hasAttribute('x'); c = c.parentElement; n++ } n"),
+        "4"
+    );
+}
+
+#[test]
+fn scripts_load_from_blob_urls() {
+    // Reddit loads a chunk this way.
+    let mut d = doc("<p>x</p>");
+    d.eval("const u = URL.createObjectURL(new Blob(['window.fromBlob = 42'], { type: 'text/javascript' })); \
+            const s = document.createElement('script'); s.onload = () => { window.loaded = true }; s.src = u; document.head.append(s);");
+    assert_eq!(eval(&mut d, "[window.fromBlob, window.loaded, typeof __blitz_blob_bytes].join()"), "\"42,true,undefined\"");
+}
+
+
+#[test]
+fn nested_arrow_functions_keep_this() {
+    // Boa lost `this` two arrows deep (patched in vendor/boa_ast).
+    let mut d = doc("<p id=p>x</p>");
+    let cases = [
+        "function H() { return [1].map(e => (() => this)())[0] }; H.call({k:1}).k",
+        "function Q() { const o = () => () => () => this; return o()()() }; Q.call({k:1}).k",
+        "class A { m() { let f; [1].forEach(e => { f = t => { const n = 1; return this } }); return f } }; new A().m()() instanceof A ? 1 : 0",
+        "'use strict'; function S() { return (() => (() => this)())() }; S.call({k:1}).k",
+        "function T() { return { x: () => [1].map(() => this)[0] } }; T.call({k:1}).x().k",
+    ];
+    let out: Vec<String> = cases.iter().map(|c| eval(&mut d, &format!("{{ {c} }}"))).collect();
+    assert_eq!(out.join(" "), "1 1 1 1 1");
+    // Corriere: a listener added inside forEach, in a class method.
+    d.eval("class Tracker { constructor() { this.got = []; [window, p].forEach(target => { target.addEventListener('x', t => { this.push(t.type) }) }) } push(n) { this.got.push(n) } }            window.tt = new Tracker(); window.dispatchEvent(new Event('x')); p.dispatchEvent(new Event('x'));");
+    assert_eq!(eval(&mut d, "tt.got.join()"), "\"x,x\"");
+}

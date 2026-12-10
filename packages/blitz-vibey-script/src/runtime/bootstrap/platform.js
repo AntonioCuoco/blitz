@@ -298,6 +298,8 @@
     // URL.createObjectURL gives a `blob:` URL that fetch/XHR in this page can
     // read back (images and other resources cannot load it yet).
     const blobUrls = new Map();
+    const blobBytes = globalThis.__blitz_blob_bytes;
+    delete globalThis.__blitz_blob_bytes;
     if (typeof URL.createObjectURL !== "function") {
         URL.createObjectURL = function createObjectURL(object) {
             const url = `blob:${location.origin}/${crypto.randomUUID()}`;
@@ -305,6 +307,16 @@
             return url;
         };
         URL.revokeObjectURL = function revokeObjectURL(url) { blobUrls.delete(String(url)); };
+        // Read by the script loader for `<script src="blob:...">` (bundlers
+        // build workers and chunks this way).
+        Object.defineProperty(globalThis, "__blitz_blob_text", {
+            value(url) {
+                const blob = blobUrls.get(String(url));
+                const bytes = blob && typeof blobBytes === "function" ? blobBytes(blob) : null;
+                return bytes ? new TextDecoder().decode(bytes) : null;
+            },
+            configurable: true,
+        });
         const nativeFetch = globalThis.fetch;
         globalThis.fetch = function fetch(input, init) {
             const url = typeof input === "string" ? input : input && input.url;

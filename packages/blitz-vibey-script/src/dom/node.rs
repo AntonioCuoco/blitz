@@ -18,7 +18,7 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nodeType", Some(node_type), None, context);
     define_accessor(proto, "nodeName", Some(node_name), None, context);
     define_accessor(proto, "parentNode", Some(parent_node), None, context);
-    define_accessor(proto, "parentElement", Some(parent_node), None, context);
+    define_accessor(proto, "parentElement", Some(parent_element), None, context);
     define_accessor(proto, "childNodes", Some(child_nodes), None, context);
     define_accessor(proto, "firstChild", Some(first_child), None, context);
     define_accessor(proto, "lastChild", Some(last_child), None, context);
@@ -122,6 +122,24 @@ fn parent_node(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
         .borrow()
         .get_node(node_id)
         .and_then(|node| node.parent);
+    Ok(node_or_null(&ctx, parent_id, context))
+}
+
+/// The parent only if it is an element: `null` for `<html>` (whose parent is
+/// the document) and for the top nodes of a fragment, as in browsers. Loops
+/// that climb with `parentElement` and call element methods rely on it.
+fn parent_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let parent_id = {
+        let doc = ctx.doc.borrow();
+        doc.get_node(node_id).and_then(|node| node.parent).filter(|&parent| {
+            !is_fragment(&doc, parent)
+                && doc
+                    .get_node(parent)
+                    .is_some_and(|p| matches!(p.data, NodeData::Element(_) | NodeData::AnonymousBlock(_)))
+        })
+    };
     Ok(node_or_null(&ctx, parent_id, context))
 }
 

@@ -182,8 +182,10 @@ impl ScriptRuntime {
     }
 
     pub(crate) fn eval_internal(&mut self, code: &str, description: &str) {
-        let evaluated = crate::limits::check_source(code)
-            .and_then(|()| self.context.eval(Source::from_bytes(code)));
+        // The description (the script's URL, or "<inline script>") names the
+        // source in error stacks, which otherwise say "unknown".
+        let source = Source::from_reader(code.as_bytes(), Some(std::path::Path::new(description)));
+        let evaluated = crate::limits::check_source(code).and_then(|()| self.context.eval(source));
         if let Err(error) = evaluated {
             report_js_error(&self.ctx, &mut self.context, description, &error);
         }

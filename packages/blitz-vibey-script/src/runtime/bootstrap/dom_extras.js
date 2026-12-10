@@ -948,7 +948,7 @@
         globalThis.FileReader ??= FileReader;
         globalThis.FormData ??= FormData;
         globalThis.Request ??= Request;
-        // For `network.js`, which removes it
+        // For `network.js` and `platform.js` (which removes it)
         Object.defineProperty(globalThis, "__blitz_blob_bytes", {
             value: (blob) => blobBytes.get(blob),
             configurable: true,
