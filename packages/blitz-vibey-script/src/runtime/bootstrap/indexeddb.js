@@ -861,6 +861,7 @@
             if (key !== KEY) throw new TypeError("Illegal constructor");
         }
         open(name, version = undefined) {
+            compatUse("indexedDB");
             if (name === undefined) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
             name = String(name);
             let requested;

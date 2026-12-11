@@ -268,6 +268,7 @@
             configurable: true,
             writable: true,
             value: function attachShadow(init) {
+                compatUse("element.attachShadow");
                 const mode = init?.mode;
                 if (mode !== "open" && mode !== "closed") {
                     throw new TypeError("Failed to execute 'attachShadow' on 'Element': The provided value is not a valid enum value of type ShadowRootMode.");

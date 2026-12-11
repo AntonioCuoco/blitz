@@ -13,8 +13,10 @@ pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
 
 // Concatenate into one IIFE to preserve shared lexical bindings, installation
 // order, and short-circuiting on errors. Geometry remains a separate evaluation.
-pub(super) const BOOTSTRAP_JS: &str = concat!(
+pub(crate) const BOOTSTRAP_JS: &str = concat!(
     "\n(function () {\n",
+    include_str!("bootstrap/compat.js"),
+    "\n",
     include_str!("bootstrap/url_search_params.js"),
     "\n",
     include_str!("bootstrap/window.js"),
@@ -80,6 +82,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
 
 pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &mut Context) {
     register_global_fn(context, "__blitz_navigator_info", 0, navigator_info);
+    // Counter of the fake and partial APIs (`compatUse` in compat.js)
+    register_global_fn(context, "__blitz_compat", 1, crate::compat::compat_use);
     register_global_fn(context, "__blitz_current_script", 0, |_, _, context| {
         let ctx = crate::dom::dom_ctx(context)?;
         let current = ctx.state.borrow().current_script;

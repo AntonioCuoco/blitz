@@ -192,6 +192,7 @@
         // Pointer capture is not modelled
         const capturedPointers = new WeakMap();
         method(elementProto, "setPointerCapture", function setPointerCapture(id) {
+            compatUse("element.setPointerCapture");
             capturedPointers.set(this, id);
         });
         method(elementProto, "releasePointerCapture", function releasePointerCapture() {
@@ -201,6 +202,7 @@
             return capturedPointers.get(this) === id;
         });
         method(elementProto, "requestFullscreen", function requestFullscreen() {
+            compatUse("element.requestFullscreen");
             return Promise.reject(new TypeError("Fullscreen is not supported"));
         });
         getter(elementProto, "prefix", () => null);
@@ -296,6 +298,7 @@
         };
         const runningAnimations = new WeakMap();
         method(elementProto, "animate", function animate(keyframes, options) {
+            compatUse("element.animate");
             const timing = typeof options === "number" ? { duration: options } : { ...(options ?? {}) };
             const duration = Number(timing.duration ?? 0) || 0;
             const iterations = timing.iterations === undefined ? 1 : Number(timing.iterations);
@@ -321,9 +324,11 @@
             return animation;
         });
         method(elementProto, "getAnimations", function getAnimations() {
+            compatUse("getAnimations");
             return [...(runningAnimations.get(this) ?? [])];
         });
         method(documentProto, "getAnimations", function getAnimations() {
+            compatUse("getAnimations");
             return [];
         });
 
@@ -421,9 +426,11 @@
             return Promise.resolve();
         });
         method(documentProto, "execCommand", function execCommand() {
+            compatUse("document.execCommand");
             return false;
         });
         method(documentProto, "queryCommandSupported", function queryCommandSupported() {
+            compatUse("document.execCommand");
             return false;
         });
         getter(documentProto, "implementation", () => ({
@@ -433,8 +440,9 @@
         // with requests). Attributes other than expiry are ignored.
         const cookies = new Map();
         getter(documentProto, "cookie",
-            () => [...cookies].map(([name, value]) => (name === "" ? value : `${name}=${value}`)).join("; "),
+            () => (compatUse("document.cookie"), [...cookies].map(([name, value]) => (name === "" ? value : `${name}=${value}`)).join("; ")),
             (value) => {
+                compatUse("document.cookie");
                 const [pair, ...attributes] = String(value).split(";");
                 const eq = pair.indexOf("=");
                 const name = (eq === -1 ? "" : pair.slice(0, eq)).trim();
@@ -642,12 +650,13 @@
             if (!(name in globalThis)) globalThis[name] = value;
         };
         // Dialogs: nobody can answer them
-        define("alert", function alert() {});
-        define("confirm", function confirm() { return false; });
-        define("prompt", function prompt() { return null; });
-        define("print", function print() {});
+        define("alert", function alert() { compatUse("window.alert"); });
+        define("confirm", function confirm() { compatUse("window.confirm"); return false; });
+        define("prompt", function prompt() { compatUse("window.prompt"); return null; });
+        define("print", function print() { compatUse("window.print"); });
         // A single-window browser: `window.open(url)` navigates this window
         define("open", function open(url) {
+            compatUse("window.open");
             if (url !== undefined && url !== null && String(url) !== "") location.assign(url);
             return null;
         });

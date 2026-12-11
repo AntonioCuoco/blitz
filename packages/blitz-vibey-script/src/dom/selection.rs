@@ -27,6 +27,7 @@ pub(crate) fn get_selection(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
+    crate::compat::record(&mut ctx.state.borrow_mut(), "getSelection");
     if let Some(selection) = &ctx.state.borrow().selection {
         return Ok(selection.clone().into());
     }

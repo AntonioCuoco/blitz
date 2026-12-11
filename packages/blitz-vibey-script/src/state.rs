@@ -154,6 +154,9 @@ pub(crate) struct RuntimeState {
     pub net_in_flight: HashSet<u64>,
     /// The id of the last request started
     pub last_net_id: u64,
+    /// How many times the page used each API of the compat registry, in the
+    /// order of [`crate::compat::REGISTRY`] (empty until the first use)
+    pub compat_counts: Vec<u32>,
 }
 
 /// Maximum number of console messages kept between drains (the oldest are dropped)

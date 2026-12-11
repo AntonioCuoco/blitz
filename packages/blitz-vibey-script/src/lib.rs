@@ -30,6 +30,7 @@
 #![allow(clippy::collapsible_if)]
 
 mod clock;
+mod compat;
 mod document;
 mod dom;
 mod event_handler;
@@ -43,6 +44,7 @@ mod runtime;
 mod state;
 mod timers;
 
+pub use compat::{CompatEntry, CompatStatus, CompatUse, REGISTRY as COMPAT_REGISTRY};
 pub use document::ScriptDocument;
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
 pub use network::{HttpRequest, HttpResponse, NetworkReply, ScriptNetwork};

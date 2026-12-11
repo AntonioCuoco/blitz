@@ -190,6 +190,7 @@
         defineIfMissing(name, {
             value() {
                 if (tag(this) !== "dialog") throw new TypeError(`${name} is not a function`);
+                if (name === "showModal") compatUse("dialog.showModal");
                 this.setAttribute("open", "");
             },
             writable: true,
@@ -236,12 +237,17 @@
     }
     const emptyRanges = () => ({ length: 0, start() { throw new DOMException("Index out of range", "IndexSizeError"); }, end() { throw new DOMException("Index out of range", "IndexSizeError"); } });
     for (const name of ["buffered", "played", "seekable"]) defineIfMissing(name, { get() { return media(this) ? emptyRanges() : undefined; } });
-    defineIfMissing("play", { value() { return Promise.reject(new DOMException("The element has no supported sources.", "NotSupportedError")); }, writable: true });
+    defineIfMissing("play", { value() { compatUse("HTMLMediaElement"); return Promise.reject(new DOMException("The element has no supported sources.", "NotSupportedError")); }, writable: true });
     defineIfMissing("pause", { value() {}, writable: true });
-    defineIfMissing("load", { value() {}, writable: true });
-    defineIfMissing("canPlayType", { value() { return ""; }, writable: true });
+    defineIfMissing("load", { value() { if (media(this)) compatUse("HTMLMediaElement"); }, writable: true });
+    defineIfMissing("canPlayType", { value() { compatUse("HTMLMediaElement"); return ""; }, writable: true });
 
     // <iframe>: the engine does not expose the frame's window yet.
-    defineIfMissing("contentWindow", { get() { return is(this, "iframe", "frame", "object") ? null : undefined; } });
-    defineIfMissing("contentDocument", { get() { return is(this, "iframe", "frame", "object") ? null : undefined; } });
+    const frameWindow = (el) => {
+        if (!is(el, "iframe", "frame", "object")) return undefined;
+        compatUse("iframe.contentWindow");
+        return null;
+    };
+    defineIfMissing("contentWindow", { get() { return frameWindow(this); } });
+    defineIfMissing("contentDocument", { get() { return frameWindow(this); } });
 })();

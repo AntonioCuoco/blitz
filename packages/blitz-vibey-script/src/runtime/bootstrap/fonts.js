@@ -12,4 +12,11 @@
         },
     };
     fontFaceSet.ready = Promise.resolve(fontFaceSet);
-    document.fonts = fontFaceSet;
+    Object.defineProperty(document, "fonts", {
+        get() {
+            compatUse("document.fonts");
+            return fontFaceSet;
+        },
+        configurable: true,
+        enumerable: true,
+    });

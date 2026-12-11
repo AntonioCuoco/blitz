@@ -18,7 +18,7 @@ use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
 use events::report_js_error;
 use modules::BlitzModuleLoader;
 
-mod bootstrap;
+pub(crate) mod bootstrap;
 pub(crate) mod canvas;
 mod compression;
 mod wasm;

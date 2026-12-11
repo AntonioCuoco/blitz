@@ -232,6 +232,7 @@
         defineMethod(elementProto, "getHTML", function getHTML() { return this.innerHTML; });
         defineMethod(elementProto, "setHTMLUnsafe", function setHTMLUnsafe(html) { this.innerHTML = html; });
         defineMethod(elementProto, "requestPointerLock", function requestPointerLock() {
+            compatUse("element.requestPointerLock");
             return Promise.reject(new DOMException("Pointer lock is not available.", "NotSupportedError"));
         });
         defineMethod(elementProto, "setAttributeNode", function setAttributeNode(attr) {
@@ -315,6 +316,7 @@
         // Popover API: show/hide by the `:popover-open` state, approximated
         // with an attribute, and the `toggle` event.
         const popoverToggle = (el, open) => {
+            compatUse("popover");
             const was = el.hasAttribute("data-popover-open");
             if (was === open) return;
             if (open) el.setAttribute("data-popover-open", ""); else el.removeAttribute("data-popover-open");
@@ -336,12 +338,13 @@
     defineMethod(documentProto, "createAttribute", function createAttribute(name) {
         return { name: String(name).toLowerCase(), localName: String(name).toLowerCase(), value: "", specified: true, ownerElement: null, namespaceURI: null, prefix: null };
     });
-    defineMethod(documentProto, "queryCommandState", function queryCommandState() { return false; });
+    defineMethod(documentProto, "queryCommandState", function queryCommandState() { compatUse("document.execCommand"); return false; });
     defineMethod(documentProto, "exitPointerLock", function exitPointerLock() {});
     defineMethod(documentProto, "hasStorageAccess", function hasStorageAccess() { return Promise.resolve(true); });
     defineMethod(documentProto, "requestStorageAccess", function requestStorageAccess() { return Promise.resolve(); });
     // View transitions: run the update at once, with the promises resolved.
     defineMethod(documentProto, "startViewTransition", function startViewTransition(update) {
+        compatUse("document.startViewTransition");
         const callback = typeof update === "function" ? update : update && update.update;
         const done = Promise.resolve().then(() => (callback ? callback() : undefined));
         return {
@@ -470,9 +473,10 @@
             if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
             throw new TypeError("digest: data must be an ArrayBuffer or a view");
         };
-        const unsupported = (what) => () => Promise.reject(new DOMException(`${what} is not supported`, "NotSupportedError"));
+        const unsupported = (what) => () => (compatUse("crypto.subtle"), Promise.reject(new DOMException(`${what} is not supported`, "NotSupportedError")));
         const subtle = {
             digest(algorithm, data) {
+                compatUse("crypto.subtle");
                 const name = String(typeof algorithm === "string" ? algorithm : algorithm && algorithm.name).toUpperCase();
                 try {
                     const bytes = toBytes(data);
@@ -520,6 +524,7 @@
     if (typeof globalThis.scheduler === "undefined") {
         defineGlobal("scheduler", {
             postTask(callback, options = {}) {
+                compatUse("scheduler.postTask");
                 return new Promise((resolve, reject) => {
                     setTimeout(() => {
                         if (options.signal && options.signal.aborted) return reject(options.signal.reason);
@@ -537,6 +542,7 @@
         const policies = new Map();
         defineGlobal("trustedTypes", {
             createPolicy(name, rules = {}) {
+                compatUse("trustedTypes");
                 const policy = {
                     name,
                     createHTML: (s, ...a) => (rules.createHTML ? rules.createHTML(s, ...a) : s),

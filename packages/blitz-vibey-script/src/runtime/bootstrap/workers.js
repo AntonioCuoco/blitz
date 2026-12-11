@@ -208,6 +208,7 @@
         #terminated = false;
         constructor(url, options = undefined) {
             super();
+            compatUse("Worker");
             if (url === undefined) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
             const href = resolveUrl(url);
             checkOrigin(href);
@@ -276,6 +277,7 @@
         #port;
         constructor(url, options = undefined) {
             super();
+            compatUse("SharedWorker");
             const href = resolveUrl(url);
             checkOrigin(href);
             const name = typeof options === "string" ? options : options && options.name !== undefined ? String(options.name) : "";

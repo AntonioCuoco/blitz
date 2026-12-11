@@ -132,6 +132,7 @@
                 if (typeof callback !== "function") {
                     throw new TypeError("Failed to construct 'PerformanceObserver': parameter 1 is not a function.");
                 }
+                compatUse("PerformanceObserver");
             }
             observe() {}
             disconnect() {}
@@ -166,9 +167,12 @@
     // properties (`localStorage.theme`), as in browsers.
     if (typeof globalThis.localStorage === "undefined") {
         const storageData = new WeakMap();
+        // The `localStorage` object (target and proxy): its uses are counted
+        const persistent = new WeakSet();
         const dataOf = (storage) => {
             const data = storageData.get(storage);
             if (!data) throw new TypeError("Illegal invocation");
+            if (persistent.has(storage)) compatUse("localStorage");
             return data;
         };
         class Storage {
@@ -199,7 +203,7 @@
         }
         const isOwnItem = (target, prop) =>
             typeof prop === "string" && !(prop in Storage.prototype) && dataOf(target).has(prop);
-        const makeStorage = () => {
+        const makeStorage = (isLocal) => {
             const target = Object.create(Storage.prototype);
             const data = new Map();
             storageData.set(target, data);
@@ -212,6 +216,7 @@
                     if (typeof prop !== "string" || prop in Storage.prototype) {
                         return Reflect.set(target, prop, value);
                     }
+                    if (isLocal) compatUse("localStorage");
                     data.set(prop, String(value));
                     return true;
                 },
@@ -231,11 +236,15 @@
                 },
             });
             storageData.set(proxy, data);
+            if (isLocal) {
+                persistent.add(target);
+                persistent.add(proxy);
+            }
             return proxy;
         };
         globalThis.Storage = Storage;
-        globalThis.localStorage = makeStorage();
-        globalThis.sessionStorage = makeStorage();
+        globalThis.localStorage = makeStorage(true);
+        globalThis.sessionStorage = makeStorage(false);
     }
 
     // `MutationObserver`. Rust buffers the document's mutations and passes
@@ -378,6 +387,7 @@
         class WebSocket extends EventTarget {
             constructor(url, protocols) {
                 super();
+                compatUse("WebSocket");
                 const resolved = new URL(String(url), location.href);
                 if (resolved.protocol === "http:") resolved.protocol = "ws:";
                 if (resolved.protocol === "https:") resolved.protocol = "wss:";
@@ -492,35 +502,38 @@
             connection: Object.freeze({ effectiveType: "4g", downlink: 10, rtt: 50, saveData: false, type: "unknown", onchange: null, ...listeners }),
             permissions: Object.freeze({
                 query(descriptor) {
+                    compatUse("navigator.permissions");
                     const name = descriptor && descriptor.name;
                     if (!name) return Promise.reject(new TypeError("permissions.query: missing name"));
                     return resolved({ name, state: "prompt", onchange: null, ...listeners });
                 },
             }),
             clipboard: Object.freeze({
-                writeText: () => resolved(undefined),
-                write: () => resolved(undefined),
-                readText: () => denied("Reading the clipboard"),
-                read: () => denied("Reading the clipboard"),
+                writeText: () => (compatUse("navigator.clipboard"), resolved(undefined)),
+                write: () => (compatUse("navigator.clipboard"), resolved(undefined)),
+                readText: () => (compatUse("navigator.clipboard"), denied("Reading the clipboard")),
+                read: () => (compatUse("navigator.clipboard"), denied("Reading the clipboard")),
                 ...listeners,
             }),
             storage: Object.freeze({
-                estimate: () => resolved({ quota: 1 << 30, usage: 0 }),
-                persist: () => resolved(false),
-                persisted: () => resolved(false),
+                estimate: () => (compatUse("navigator.storage"), resolved({ quota: 1 << 30, usage: 0 })),
+                persist: () => (compatUse("navigator.storage"), resolved(false)),
+                persisted: () => (compatUse("navigator.storage"), resolved(false)),
             }),
             mediaDevices: Object.freeze({
-                enumerateDevices: () => resolved([]),
-                getUserMedia: () => denied("Camera and microphone"),
-                getDisplayMedia: () => denied("Screen capture"),
+                enumerateDevices: () => (compatUse("navigator.mediaDevices"), resolved([])),
+                getUserMedia: () => (compatUse("navigator.mediaDevices"), denied("Camera and microphone")),
+                getDisplayMedia: () => (compatUse("navigator.mediaDevices"), denied("Screen capture")),
                 ondevicechange: null,
                 ...listeners,
             }),
             geolocation: Object.freeze({
                 getCurrentPosition(_success, error) {
+                    compatUse("navigator.geolocation");
                     if (typeof error === "function") setTimeout(() => error({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }));
                 },
                 watchPosition(_success, error) {
+                    compatUse("navigator.geolocation");
                     if (typeof error === "function") setTimeout(() => error({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }));
                     return 0;
                 },
@@ -689,6 +702,7 @@
                     throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required, but only 0 present.");
                 }
                 super();
+                compatUse("BroadcastChannel");
                 this.#name = String(name);
                 this.onmessage = null;
                 this.onmessageerror = null;

@@ -99,9 +99,9 @@
                 historyState = state;
                 if (url !== undefined && url !== null) updateLocationFromUrl(url);
             },
-            go() {},
-            back() {},
-            forward() {},
+            go() { compatUse("history.go"); },
+            back() { compatUse("history.go"); },
+            forward() { compatUse("history.go"); },
         };
     }
 

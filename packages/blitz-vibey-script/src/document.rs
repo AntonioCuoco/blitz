@@ -328,6 +328,13 @@ impl ScriptDocument {
         std::mem::take(&mut self.runtime.ctx.state.borrow_mut().console_messages)
     }
 
+    /// The fake and partial APIs the page used since it was loaded, the most
+    /// used first (see [`COMPAT_REGISTRY`](crate::COMPAT_REGISTRY)). The counts
+    /// are not reset by this call.
+    pub fn compat_report(&self) -> Vec<crate::CompatUse> {
+        crate::compat::report(&self.runtime.ctx.state.borrow())
+    }
+
     /// Evaluate code typed in a console: returns the completion value
     /// formatted for display, or the error it threw (which is not recorded as
     /// an uncaught error).
