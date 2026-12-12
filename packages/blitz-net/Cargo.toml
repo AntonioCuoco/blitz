@@ -22,7 +22,10 @@ blitz-traits = { workspace = true }
 
 # Networking dependencies
 tokio = { workspace = true, features = ["sync", "time"] }
-reqwest = { workspace = true, features = ["charset", "form"] }
+# The compression features make reqwest send `Accept-Encoding` and decompress
+# the body, like browsers do. Without them some servers send gzip anyway and
+# the page gets the raw bytes (a script fails at its first byte, 0x1f).
+reqwest = { workspace = true, features = ["charset", "form", "gzip", "brotli", "zstd", "deflate"] }
 data-url = { workspace = true }
 
 # Caching

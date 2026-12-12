@@ -132,6 +132,11 @@ fn endless_promise_chains_are_cut_off() {
         errors.iter().any(|e| e.contains("promise callbacks")),
         "{errors:?}"
     );
+    // The message names the function that kept queueing.
+    assert!(
+        errors.iter().any(|e| e.contains("last queued by f (")),
+        "{errors:?}"
+    );
     // The page keeps working.
     assert_eq!(
         doc.eval_value("Promise.resolve(2).then(v => globalThis.v = v); 1")
@@ -162,3 +167,43 @@ fn the_parser_caps_the_tree_depth_like_blink() {
     );
 }
 
+
+#[test]
+fn locked_properties_the_engine_also_writes_do_not_stop_it() {
+    // icloud.com makes `window.event` non-configurable; the engine sets it
+    // during every dispatch. A frozen event object has the same problem with
+    // `currentTarget`. Like in browsers, the page keeps its own value.
+    let mut doc = doc();
+    doc.eval(
+        "Object.defineProperty(window, 'event', { value: 'mine', writable: false, configurable: false }); \
+         const seen = []; \
+         const a = document.getElementById('a'); \
+         a.addEventListener('ping', () => seen.push(String(window.event))); \
+         a.dispatchEvent(new Event('ping')); \
+         const frozen = Object.freeze(new Event('ping')); \
+         a.dispatchEvent(frozen); \
+         __blitz_send_message(seen.join(','))",
+    );
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(doc.take_messages(), vec!["mine,mine".to_string()]);
+}
+
+#[test]
+fn sort_with_an_inconsistent_comparison_does_not_stop_the_engine() {
+    // vk.com shuffles with a comparison that is not a total order; Rust's
+    // `sort_by` panicked on it. Now any answer gives some order.
+    let mut doc = doc();
+    doc.eval(
+        "const a = Array.from({ length: 500 }, (_, i) => i); \
+         a.sort(() => Math.random() - 0.5); \
+         const t = new Int32Array(a).sort(() => (Math.random() < 0.5 ? -1 : 1)); \
+         const s = a.toSorted(() => 1); \
+         const sum = (x) => x.reduce((p, c) => p + c, 0); \
+         let thrown = ''; \
+         try { [3, 1, 2].sort(() => { throw new Error('stop') }) } catch (e) { thrown = e.message } \
+         const stable = [{k: 1, v: 'a'}, {k: 0, v: 'b'}, {k: 1, v: 'c'}, {k: 0, v: 'd'}].sort((x, y) => x.k - y.k).map((x) => x.v).join(''); \
+         __blitz_send_message([a.length, sum(a), sum(t), s.length, thrown, stable, [10, 9, 1, 2].sort().join()].join(' '))",
+    );
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(doc.take_messages(), vec!["500 124750 124750 500 stop bdac 1,10,2,9".to_string()]);
+}

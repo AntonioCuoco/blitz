@@ -205,11 +205,17 @@ impl ScriptRuntime {
             if let Err(error) = self.context.run_jobs() {
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }
-            if self.jobs.take_tripped() {
+            if let Some(tripped) = self.jobs.take_tripped() {
+                let mut message = format!(
+                    "promise callbacks kept queueing more promise callbacks for too long: the pending ones were dropped ({} queued)",
+                    tripped.queued
+                );
+                if !tripped.queued_from.is_empty() {
+                    message.push_str("; last queued by ");
+                    message.push_str(&tripped.queued_from);
+                }
                 let error = boa_engine::JsError::from_opaque(boa_engine::JsValue::from(
-                    boa_engine::js_string!(
-                        "promise callbacks kept queueing more promise callbacks for too long: the pending ones were dropped"
-                    ),
+                    boa_engine::JsString::from(message),
                 ));
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }

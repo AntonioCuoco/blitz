@@ -338,6 +338,8 @@ wgpu_context = { workspace = true }
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
 
-# Boa con la correzione di Iris per `this` nelle frecce annidate (vendor/boa_ast/PATCH.md).
+# Boa con le correzioni di Iris: `this` nelle frecce annidate (vendor/boa_ast/PATCH.md)
+# e `sort` con un confronto incoerente (vendor/boa_engine/PATCH.md).
 [patch."https://github.com/DioxusLabs/boa"]
 boa_ast = { path = "vendor/boa_ast" }
+boa_engine = { path = "vendor/boa_engine" }

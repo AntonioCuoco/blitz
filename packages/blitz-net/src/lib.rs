@@ -644,13 +644,43 @@ mod tests {
     }
 
     #[test]
+    fn compressed_bodies_are_asked_for_and_decompressed() {
+        const GZIPPED: [u8; 35] = [
+            0x1f, 0x8b, 0x8, 0x0, 0x0, 0x0, 0x0, 0x0, 0x2, 0xa, 0x4b, 0xca, 0x4f, 0xa9, 0xac,
+            0x4e, 0xce, 0xcf, 0xc9, 0x2f, 0xb2, 0x2a, 0x4a, 0x4d, 0xa9, 0x5, 0x0, 0xbd, 0xa4,
+            0x4c, 0x3, 0xf, 0x0, 0x0, 0x0,
+        ];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", GZIPPED.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&GZIPPED).unwrap();
+            request
+        });
+        assert_eq!(fetch(&format!("http://{addr}/style.css")).unwrap(), "body{color:red}");
+        let request = server.join().unwrap();
+        let accept = request
+            .lines()
+            .find_map(|l| l.strip_prefix("accept-encoding:"))
+            .expect("the request asks for compression");
+        for encoding in ["gzip", "br", "zstd", "deflate"] {
+            assert!(accept.contains(encoding), "{accept}");
+        }
+    }
+
+    #[test]
     fn http_error_body_is_not_delivered_as_css() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 4096];
-            stream.read(&mut request).unwrap();
+            assert!(stream.read(&mut request).unwrap() > 0);
             stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/css\r\nContent-Length: 15\r\nConnection: close\r\n\r\nbody{color:red}").unwrap();
         });
         let error = fetch(&format!("http://{addr}/missing.css")).unwrap_err();

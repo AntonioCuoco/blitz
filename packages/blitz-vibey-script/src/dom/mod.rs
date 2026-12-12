@@ -314,17 +314,21 @@ pub(crate) fn define_accessor(
     if let Some(setter) = setter {
         builder = builder.set(setter);
     }
-    obj.define_property_or_throw(
+    // The page may have made the property non-configurable (or frozen the
+    // object) first: then the definition fails, and like in browsers the page
+    // keeps its own property. It must never stop the engine.
+    let _ = obj.define_property_or_throw(
         PropertyKey::from(JsString::from(name)),
         builder.build(),
         context,
-    )
-    .expect("failed to define DOM accessor");
+    );
 }
 
-/// Define a plain data property
+/// Define a plain data property. If the page made the property
+/// non-configurable or froze the object, nothing happens (see
+/// [`define_accessor`]): `window.event` on icloud.com used to stop the engine.
 pub(crate) fn define_value(obj: &JsObject, name: &str, value: JsValue, context: &mut Context) {
-    obj.define_property_or_throw(
+    let _ = obj.define_property_or_throw(
         PropertyKey::from(JsString::from(name)),
         PropertyDescriptor::builder()
             .value(value)
@@ -333,8 +337,7 @@ pub(crate) fn define_value(obj: &JsObject, name: &str, value: JsValue, context: 
             .configurable(true)
             .build(),
         context,
-    )
-    .expect("failed to define DOM property");
+    );
 }
 
 /// Event types for which `on<event>` IDL-style properties are defined on the
