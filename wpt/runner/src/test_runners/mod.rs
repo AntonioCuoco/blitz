@@ -351,6 +351,13 @@ mod tests {
     fn timeout_quarantine_is_valid() {
         const KNOWN_REASONS: &[&str] = &[
             "animation-events",
+            // Never returns: the test's JavaScript does not finish, so the
+            // runner's timeout (checked between steps) cannot stop it.
+            // Cause still to be found.
+            "blocks-runner",
+            // Spins in `while (performance.now() - start < x)`: the runner's
+            // clock is virtual and only advances between steps.
+            "busy-wait-on-clock",
             "content-visibility-events",
             "dynamic-load-events",
             "focus-events",
