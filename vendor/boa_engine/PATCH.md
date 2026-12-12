@@ -24,3 +24,36 @@ qualsiasi risposta e si ferma al primo errore lanciato dal confronto.
 Anche la versione principale di Boa (boa-dev/boa) usa `sort_by`: la correzione
 andrebbe proposta anche a loro. Quando Blitz passerà a un Boa che la contiene,
 questa cartella e la sua riga di `[patch]` si possono togliere.
+
+## Date nei formati che leggono i browser
+
+In `src/builtins/date/legacy_parse.rs`, chiamato da `parse_date` in
+`src/builtins/date/utils.rs` quando i tre formati di Boa non vanno.
+
+**Il problema.** Boa leggeva solo il formato della specifica
+(`2026-03-01T10:00:00Z`) e quelli di `toString` e `toUTCString`. Per lui erano
+date non valide anche `"3/01/2026"`, `"March 1, 2026"` e
+`"2026-03-01 10:00:00"`, che tutti i browser leggono. Su foxnews.com un ciclo
+partiva da `new Date("3/01/" + anno + " 00:00:00")` e, con la data non valida,
+non finiva più: la pagina restava bloccata (secondo giro dei 1000 siti, A5).
+
+**La correzione.** Le regole del parser "legacy" di V8
+(`src/date/dateparser-inl.h`): mese/giorno/anno con `/`, nomi dei mesi, ore a
+12 con `am`/`pm`, fusi `UTC`/`GMT`/`EST`… e scostamenti `+0100`, testo tra
+parentesi ignorato. Senza fuso, l'ora è locale come nei browser. Test in
+`packages/blitz-vibey-script/tests/dates.rs`.
+
+## Un tetto alla stampa dei valori
+
+In `src/value/display/mod.rs` (`DISPLAY_LIMIT`, `limited`) e
+`src/value/display/object.rs` (`display_obj`).
+
+**Il problema.** `value.display()` scrive ogni oggetto che raggiunge, di nuovo
+per ogni strada che ci arriva (taglia solo i cicli). Su un grafo con figli
+condivisi il testo cresce in modo esponenziale. Su dropbox.com un errore non
+gestito con un oggetto dentro è diventato una stringa da 38 GiB, e il processo
+si è fermato.
+
+**La correzione.** La stampa si ferma a 64 KiB e finisce con `…`. Lo scrittore
+dà errore appena supera il tetto, quindi si ferma anche la visita del grafo.
+Test in `packages/blitz-vibey-script/tests/runtime_limits.rs`.

@@ -207,3 +207,26 @@ fn sort_with_an_inconsistent_comparison_does_not_stop_the_engine() {
     assert_eq!(doc.take_js_errors(), Vec::<String>::new());
     assert_eq!(doc.take_messages(), vec!["500 124750 124750 500 stop bdac 1,10,2,9".to_string()]);
 }
+
+#[test]
+fn a_huge_object_is_displayed_cut_short() {
+    // dropbox.com threw an object whose graph shares children: Boa printed every
+    // path to every object, and the uncaught error message asked for 38 GiB.
+    // Here every level points twice to the one below: 2^40 paths.
+    const GRAPH: &str = "(() => { let o = {}; for (let i = 0; i < 40; i++) o = { a: o, b: o }; return o })()";
+    // The cut text ends with `…` (an error message adds its stack after it).
+    let bounded = |text: &str| text.len() < 70_000 && text.contains('…');
+
+    let mut doc = doc();
+    doc.eval(&format!("throw {GRAPH}"));
+    let errors = doc.take_js_errors();
+    assert_eq!(errors.len(), 1, "{} errors", errors.len());
+    assert!(bounded(&errors[0]), "{} bytes", errors[0].len());
+
+    let shown = doc.eval_value(GRAPH).unwrap();
+    assert!(bounded(&shown) && shown.ends_with('…'), "{} bytes", shown.len());
+    assert!(shown.starts_with("{\n    a: {"), "{}", &shown[..40]);
+
+    // Small values are displayed whole, as before.
+    assert_eq!(doc.eval_value("({ a: 1 })").unwrap(), "{\n    a: 1\n}");
+}

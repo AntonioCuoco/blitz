@@ -236,7 +236,10 @@ impl JsValue {
         struct DisplayObj<'a>(&'a JsValue, bool);
         impl Display for DisplayObj<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                log_object_to_internal(f, self.0, &mut HashSet::new(), 4, self.1)
+                // Iris patch: bounded, see `DISPLAY_LIMIT`.
+                super::limited(f, |f| {
+                    log_object_to_internal(f, self.0, &mut HashSet::new(), 4, self.1)
+                })
             }
         }
 

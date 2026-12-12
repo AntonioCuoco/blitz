@@ -38,6 +38,8 @@ use crate::builtins::intl::date_time_format::{
 };
 
 pub(crate) mod utils;
+// Iris patch: the date formats browsers read beyond the specification.
+mod legacy_parse;
 
 #[cfg(test)]
 mod tests;

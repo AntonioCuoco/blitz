@@ -748,6 +748,7 @@ pub(super) fn pad_six(t: u32, output: &mut [u8; 6]) -> JsStr<'_> {
 /// - The [`Date Time String Format`][spec-format] specified in the spec: `YYYY-MM-DDTHH:mm:ss.sssZ`
 /// - The `toString` format: `Thu Jan 01 1970 00:00:00 GMT+0000`
 /// - The `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
+/// - Iris patch: then the other formats browsers read, see `legacy_parse.rs`
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-date.parse
 /// [spec-format]: https://tc39.es/ecma262/#sec-date-time-string-format
@@ -757,7 +758,8 @@ pub(super) fn parse_date(date: &JsString, hooks: &dyn HostHooks) -> Option<i64> 
     let date = match owned_js_str.variant() {
         JsStrVariant::Latin1(s) => {
             if !s.is_ascii() {
-                return None;
+                // Iris patch: text in parentheses may be in any language.
+                return super::legacy_parse::parse(&date.to_std_string_lossy(), hooks);
             }
             // SAFETY: Since all characters are ASCII we can safely convert this into str.
             Cow::Borrowed(unsafe { str::from_utf8_unchecked(s) })
@@ -765,7 +767,8 @@ pub(super) fn parse_date(date: &JsString, hooks: &dyn HostHooks) -> Option<i64> 
         JsStrVariant::Utf16(s) => {
             let date = String::from_utf16(s).ok()?;
             if !date.is_ascii() {
-                return None;
+                // Iris patch: text in parentheses may be in any language.
+                return super::legacy_parse::parse(&date, hooks);
             }
             Cow::Owned(date)
         }
@@ -797,7 +800,9 @@ pub(super) fn parse_date(date: &JsString, hooks: &dyn HostHooks) -> Option<i64> 
         return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
     }
 
-    None
+    // Iris patch: the other formats browsers read (`3/01/2026`, `March 1, 2026`,
+    // `2026-03-01 10:00:00`…), see `legacy_parse.rs`.
+    super::legacy_parse::parse(&date, hooks)
 }
 
 /// Parses a date string according to the [`Date Time String Format`][spec].
