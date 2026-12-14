@@ -57,3 +57,18 @@ si è fermato.
 **La correzione.** La stampa si ferma a 64 KiB e finisce con `…`. Lo scrittore
 dà errore appena supera il tetto, quindi si ferma anche la visita del grafo.
 Test in `packages/blitz-vibey-script/tests/runtime_limits.rs`.
+
+## Riferimenti deboli agli oggetti
+
+In `src/object/jsobject.rs` (`WeakJsObject`, `JsObject::downgrade`).
+
+**Il problema.** Chi incorpora Boa non poteva tenere un oggetto senza tenerlo
+vivo: `JsObject::inner()` è `pub(crate)`, e il `WeakRef` di JavaScript tiene
+vivo l'oggetto fino alla fine del compito in corso. Il livello degli script di
+Blitz tiene in una tabella l'oggetto di ogni nodo del DOM, e quella tabella lo
+teneva vivo per sempre (Iris B3, "Memoria dei nodi.md").
+
+**La correzione.** `JsObject::downgrade()` dà un `WeakJsObject`, costruito su
+`WeakGc` come il `WeakRef` di Boa; `upgrade()` ridà l'oggetto se non è stato
+raccolto, `is_alive()` lo dice. Nessun `unsafe`. Test in
+`packages/blitz-vibey-script/tests/weak_objects.rs`. Da proporre a Boa.

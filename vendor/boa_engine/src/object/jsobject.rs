@@ -20,7 +20,7 @@ use crate::{
     property::{PropertyDescriptor, PropertyKey},
     value::PreferredType,
 };
-use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, Trace};
+use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, Trace, WeakGc};
 use core::ptr::fn_addr_eq;
 use std::collections::HashSet;
 use std::{
@@ -67,6 +67,58 @@ impl<T: NativeObject> Clone for JsObject<T> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
+        }
+    }
+}
+
+// Iris patch: weak handles to objects, for embedders that cache objects
+// without keeping them alive (see PATCH.md).
+
+/// A weak reference to a [`JsObject`]: it does not keep the object alive.
+///
+/// Unlike the JavaScript `WeakRef`, upgrading it does not keep the object
+/// alive until the end of the current job.
+#[derive(Trace, Finalize)]
+pub struct WeakJsObject<T: NativeObject = ErasedObjectData> {
+    inner: WeakGc<VTableObject<T>>,
+}
+
+impl<T: NativeObject> Clone for WeakJsObject<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T: NativeObject> Debug for WeakJsObject<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakJsObject")
+            .field("alive", &self.is_alive())
+            .finish()
+    }
+}
+
+impl<T: NativeObject> WeakJsObject<T> {
+    /// The object, if it has not been collected yet.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<JsObject<T>> {
+        self.inner.upgrade().map(JsObject::from_inner)
+    }
+
+    /// Whether the object has not been collected yet.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.inner.is_upgradable()
+    }
+}
+
+impl<T: NativeObject> JsObject<T> {
+    /// A weak reference to this object (see [`WeakJsObject`]).
+    #[must_use]
+    pub fn downgrade(&self) -> WeakJsObject<T> {
+        WeakJsObject {
+            inner: WeakGc::new(&self.inner),
         }
     }
 }

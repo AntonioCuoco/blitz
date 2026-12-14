@@ -146,7 +146,7 @@ pub(crate) fn run_inline_scripts_now(ctx: &DomCtx, seq: u64, context: &mut boa_e
         if !ctx.state.borrow_mut().started_scripts.insert(id) {
             continue;
         }
-        let previous = std::mem::replace(&mut ctx.state.borrow_mut().current_script, Some(id));
+        let previous = ctx.state.borrow_mut().current_script.replace(id);
         let source = boa_engine::Source::from_reader(text.as_bytes(), Some(std::path::Path::new("<inserted script>")));
         let result = crate::limits::check_source(&text).and_then(|()| context.eval(source));
         ctx.state.borrow_mut().current_script = previous;
