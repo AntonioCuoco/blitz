@@ -335,6 +335,12 @@ impl ScriptDocument {
         crate::compat::report(&self.runtime.ctx.state.borrow())
     }
 
+    /// What the page keeps in memory now: nodes (attached and detached),
+    /// JavaScript wrappers, listeners, canvases and WebAssembly handles
+    pub fn memory_counts(&self) -> crate::MemoryCounts {
+        crate::memory::count(&self.inner.borrow(), &self.runtime.ctx.state.borrow())
+    }
+
     /// Evaluate code typed in a console: returns the completion value
     /// formatted for display, or the error it threw (which is not recorded as
     /// an uncaught error).

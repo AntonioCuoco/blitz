@@ -75,6 +75,11 @@ fn with_store<R>(f: impl FnOnce(StoreContextMut<'_, Host>) -> R) -> R {
     })
 }
 
+/// How many modules and memories this thread's wasm store holds
+pub(crate) fn handle_counts() -> (usize, usize) {
+    handles(|h| (h.modules.len(), h.memories.len()))
+}
+
 fn handles<R>(f: impl FnOnce(&mut Handles) -> R) -> R {
     HANDLES.with(|h| f(&mut h.borrow_mut()))
 }

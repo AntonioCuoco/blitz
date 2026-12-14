@@ -40,6 +40,13 @@ pub(crate) struct Canvases {
     dirty: HashSet<NodeId>,
 }
 
+impl Canvases {
+    /// How many canvases have pixels
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 struct Canvas {
     pixmap: Option<sk::Pixmap>,
     /// The clip of each `save()` level; `None` means no clip. Shared

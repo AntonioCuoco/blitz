@@ -39,6 +39,7 @@ mod importmap;
 mod inner_text;
 mod jobs;
 mod limits;
+mod memory;
 mod network;
 mod runtime;
 mod state;
@@ -46,6 +47,7 @@ mod timers;
 
 pub use compat::{CompatEntry, CompatStatus, CompatUse, REGISTRY as COMPAT_REGISTRY};
 pub use document::ScriptDocument;
+pub use memory::MemoryCounts;
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
 pub use network::{HttpRequest, HttpResponse, NetworkReply, ScriptNetwork};
 pub use state::{ConsoleLevel, ConsoleMessage};

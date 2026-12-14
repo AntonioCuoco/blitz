@@ -1,0 +1,56 @@
+//! Counters of what a page keeps in memory: DOM nodes, their JavaScript
+//! wrappers and the native resources attached to them.
+//!
+//! They exist to measure memory growth over time (Iris B3/A7, "Memoria dei
+//! nodi.md"): a page that keeps removing and re-creating nodes must stay flat.
+
+use blitz_dom::{BaseDocument, NodeData};
+
+use crate::state::RuntimeState;
+
+/// A snapshot of what the page keeps in memory (see
+/// [`ScriptDocument::memory_counts`](crate::ScriptDocument::memory_counts)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryCounts {
+    /// All nodes stored by the document, attached or not
+    pub live_nodes: usize,
+    /// Nodes connected to the document
+    pub attached_nodes: usize,
+    /// Nodes not connected to the document (removed by script, or created
+    /// and never inserted), excluding layout blocks
+    pub detached_nodes: usize,
+    /// Anonymous blocks created by layout
+    pub layout_blocks: usize,
+    /// Nodes with a cached JavaScript wrapper
+    pub node_wrappers: usize,
+    /// Nodes with at least one `addEventListener` entry
+    pub nodes_with_listeners: usize,
+    /// `<canvas>` elements with 2D pixels
+    pub canvases: usize,
+    /// WebAssembly modules compiled on this thread
+    pub wasm_modules: usize,
+    /// WebAssembly memories created on this thread
+    pub wasm_memories: usize,
+}
+
+/// Count the nodes of `doc` and the per-node entries of `state`
+pub(crate) fn count(doc: &BaseDocument, state: &RuntimeState) -> MemoryCounts {
+    let mut counts = MemoryCounts::default();
+    for (_, node) in doc.tree().iter() {
+        counts.live_nodes += 1;
+        if matches!(node.data, NodeData::AnonymousBlock(_)) {
+            counts.layout_blocks += 1;
+        } else if node.flags.is_in_document() {
+            counts.attached_nodes += 1;
+        } else {
+            counts.detached_nodes += 1;
+        }
+    }
+    counts.node_wrappers = state.node_wrappers.len();
+    counts.nodes_with_listeners = state.node_listeners.len();
+    counts.canvases = state.canvases.len();
+    let (wasm_modules, wasm_memories) = crate::runtime::wasm::handle_counts();
+    counts.wasm_modules = wasm_modules;
+    counts.wasm_memories = wasm_memories;
+    counts
+}

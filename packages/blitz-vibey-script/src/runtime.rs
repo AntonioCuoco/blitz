@@ -21,7 +21,7 @@ use modules::BlitzModuleLoader;
 pub(crate) mod bootstrap;
 pub(crate) mod canvas;
 mod compression;
-mod wasm;
+pub(crate) mod wasm;
 mod css;
 mod events;
 mod fetch;
