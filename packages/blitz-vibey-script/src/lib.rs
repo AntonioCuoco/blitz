@@ -31,6 +31,7 @@
 
 mod clock;
 mod compat;
+mod detached;
 mod document;
 mod dom;
 mod event_handler;

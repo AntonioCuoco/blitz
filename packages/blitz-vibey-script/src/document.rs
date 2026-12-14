@@ -50,7 +50,15 @@ pub struct ScriptDocument {
     waker: Arc<Mutex<Option<Waker>>>,
     timer_thread: Option<Sender<Instant>>,
     timer_thread_enabled: bool,
+
+    /// When detached trees were last freed (see [`Self::free_detached_nodes`])
+    last_detached_sweep: Option<Instant>,
 }
+
+/// How often [`poll`](Document::poll) frees unreachable detached trees: often
+/// enough that a page replacing its content every frame stays flat, rarely
+/// enough that the scan of the node tree costs little.
+const DETACHED_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl ScriptDocument {
     /// Parse HTML into a [`ScriptDocument`].
@@ -123,6 +131,7 @@ impl ScriptDocument {
             waker,
             timer_thread: None,
             timer_thread_enabled: true,
+            last_detached_sweep: None,
         }
     }
 
@@ -333,6 +342,15 @@ impl ScriptDocument {
     /// are not reset by this call.
     pub fn compat_report(&self) -> Vec<crate::CompatUse> {
         crate::compat::report(&self.runtime.ctx.state.borrow())
+    }
+
+    /// Free now the detached trees that nothing can reach any more: removed
+    /// nodes that no script holds and the runtime no longer needs. Returns how
+    /// many nodes were freed. [`poll`](Document::poll) does this on its own,
+    /// at most every 250 ms.
+    pub fn free_detached_nodes(&mut self) -> usize {
+        self.last_detached_sweep = Some(Instant::now());
+        crate::detached::free_unreachable_detached_trees(&self.runtime.ctx)
     }
 
     /// What the page keeps in memory now: nodes (attached and detached),
@@ -546,6 +564,16 @@ impl Document for ScriptDocument {
             if stale {
                 *waker = Some(cx.waker().clone());
             }
+        }
+
+        // Free what was removed in earlier tasks. At the start of the turn: no
+        // script is running, and the embedder has had the chance to lay the
+        // document out since, so layout no longer refers to the removed nodes.
+        let sweep_due = self
+            .last_detached_sweep
+            .is_none_or(|last| last.elapsed() >= DETACHED_SWEEP_INTERVAL);
+        if sweep_due {
+            self.free_detached_nodes();
         }
 
         // Execute scripts on first poll if they haven't been run explicitly

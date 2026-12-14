@@ -45,6 +45,12 @@ impl Canvases {
     pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
+
+    /// Drop the pixels of a node that no longer exists
+    pub(crate) fn forget(&mut self, node: NodeId) {
+        self.map.remove(&node);
+        self.dirty.remove(&node);
+    }
 }
 
 struct Canvas {

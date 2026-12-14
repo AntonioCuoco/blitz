@@ -1657,8 +1657,16 @@ impl BaseDocument {
 
         match resource {
             Resource::Css(css) => {
-                let node_id = res.node_id.unwrap();
-                self.add_stylesheet_for_node(css, node_id);
+                // The owner `<link>` may have been removed from the document, or
+                // even dropped, while the stylesheet was loading: a removed link's
+                // stylesheet must not apply (and a dropped node has no data left).
+                let owner_in_document = res
+                    .node_id
+                    .and_then(|node_id| self.get_node(node_id))
+                    .is_some_and(|node| node.flags.is_in_document());
+                if let (true, Some(node_id)) = (owner_in_document, res.node_id) {
+                    self.add_stylesheet_for_node(css, node_id);
+                }
             }
             Resource::ImportedCss(import_rule, sheet) => {
                 let mut guard = self.guard.write();
@@ -4241,6 +4249,62 @@ mod inline_with_only_block_children_tests {
         drop(mutator);
         doc.resolve_at_frame_time();
         assert!(!doc.nodes[span].is_inline_with_only_block_children());
+    }
+}
+
+#[cfg(test)]
+mod late_resource_tests {
+    use super::*;
+    use crate::net::{Resource, ResourceLoadResponse};
+    use crate::qual_name;
+
+    fn stylesheet_response(document: &BaseDocument, node_id: NodeId) -> ResourceLoadResponse {
+        ResourceLoadResponse {
+            request_id: 0,
+            node_id: Some(node_id),
+            resolved_url: Some(String::from("test://late.css")),
+            result: Ok(Resource::Css(
+                document.make_stylesheet("p { color: red }", Origin::Author),
+            )),
+        }
+    }
+
+    fn appended_link(document: &mut BaseDocument) -> NodeId {
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        let link = mutator.create_element(qual_name!("link", html), Vec::new());
+        mutator.append_children(root, &[link]);
+        drop(mutator);
+        link
+    }
+
+    #[test]
+    fn a_stylesheet_for_a_dropped_link_is_ignored() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let link = appended_link(&mut document);
+        let response = stylesheet_response(&document, link);
+        document.mutate().remove_and_drop_node(link);
+        document.load_resource(response);
+        assert!(!document.node_has_stylesheet(link));
+    }
+
+    #[test]
+    fn a_stylesheet_for_a_removed_link_is_ignored() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let link = appended_link(&mut document);
+        let response = stylesheet_response(&document, link);
+        document.mutate().remove_node(link);
+        document.load_resource(response);
+        assert!(!document.node_has_stylesheet(link));
+    }
+
+    #[test]
+    fn a_stylesheet_for_a_link_in_the_document_applies() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let link = appended_link(&mut document);
+        let response = stylesheet_response(&document, link);
+        document.load_resource(response);
+        assert!(document.node_has_stylesheet(link));
     }
 }
 

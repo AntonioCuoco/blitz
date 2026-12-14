@@ -69,6 +69,26 @@ impl MutationLog {
         self.0.lock().unwrap().next_seq
     }
 
+    /// Every node named by a buffered record: they must stay alive until the
+    /// records are delivered.
+    pub(crate) fn node_ids(&self) -> Vec<NodeId> {
+        let buffer = self.0.lock().unwrap();
+        let mut node_ids = Vec::with_capacity(buffer.records.len() * 2);
+        for (_, record) in &buffer.records {
+            match record {
+                MutationRecord::NodeInserted(NodeInserted { parent_id, node_id, .. })
+                | MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id }) => {
+                    node_ids.extend([*parent_id, *node_id]);
+                }
+                MutationRecord::AttributeChanged(AttributeChanged { node_id, .. })
+                | MutationRecord::CharacterDataChanged(CharacterDataChanged { node_id, .. }) => {
+                    node_ids.push(*node_id);
+                }
+            }
+        }
+        node_ids
+    }
+
     /// The nodes inserted by records numbered `seq` or later (still buffered).
     pub(crate) fn inserted_since(&self, seq: u64) -> Vec<NodeId> {
         self.0
