@@ -40,6 +40,11 @@ pub(crate) struct NodeRef {
     /// [`RuntimeState::node_wrappers`](crate::state::RuntimeState::node_wrappers)
     /// has entries here.
     pub listeners: ListenerMap,
+    /// The anchor of the wrapper's detached tree while the JavaScript heap is
+    /// collected (see [`crate::wrapped_trees`]): it holds every wrapper of the
+    /// tree, so that the tree's wrappers live or die together. `None` the rest
+    /// of the time.
+    pub anchor: Option<JsObject>,
 }
 
 impl NodeRef {
@@ -48,7 +53,16 @@ impl NodeRef {
         Self {
             node_id,
             listeners: ListenerMap::new(),
+            anchor: None,
         }
+    }
+}
+
+/// Set (or clear, with `None`) the anchor of a node wrapper. Does nothing if
+/// `wrapper` is not a node wrapper.
+pub(crate) fn set_node_anchor(wrapper: &JsObject, anchor: Option<JsObject>) {
+    if let Some(mut node_ref) = wrapper.downcast_mut::<NodeRef>() {
+        node_ref.anchor = anchor;
     }
 }
 

@@ -45,6 +45,7 @@ mod network;
 mod runtime;
 mod state;
 mod timers;
+mod wrapped_trees;
 
 pub use compat::{CompatEntry, CompatStatus, CompatUse, REGISTRY as COMPAT_REGISTRY};
 pub use document::ScriptDocument;

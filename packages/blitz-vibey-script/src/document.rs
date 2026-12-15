@@ -53,6 +53,9 @@ pub struct ScriptDocument {
 
     /// When detached trees were last freed (see [`Self::free_detached_nodes`])
     last_detached_sweep: Option<Instant>,
+    /// When the JavaScript heap is next collected to free the detached trees
+    /// script no longer holds (see [`Self::collect_detached_nodes`])
+    collection_schedule: crate::wrapped_trees::CollectionSchedule,
 }
 
 /// How often [`poll`](Document::poll) frees unreachable detached trees: often
@@ -132,6 +135,7 @@ impl ScriptDocument {
             timer_thread: None,
             timer_thread_enabled: true,
             last_detached_sweep: None,
+            collection_schedule: Default::default(),
         }
     }
 
@@ -348,9 +352,36 @@ impl ScriptDocument {
     /// nodes that no script holds and the runtime no longer needs. Returns how
     /// many nodes were freed. [`poll`](Document::poll) does this on its own,
     /// at most every 250 ms.
+    ///
+    /// Trees script once touched are only freed when the JavaScript heap is
+    /// collected, which this does when enough of them wait and the last
+    /// collection is far enough behind (see [`Self::collect_detached_nodes`]).
     pub fn free_detached_nodes(&mut self) -> usize {
         self.last_detached_sweep = Some(Instant::now());
-        crate::detached::free_unreachable_detached_trees(&self.runtime.ctx)
+        let freed = crate::detached::free_unreachable_detached_trees(&self.runtime.ctx);
+        let detached_nodes = self.memory_counts().detached_nodes;
+        self.collection_schedule.note_detached_nodes(detached_nodes);
+        if self.collection_schedule.is_due(detached_nodes, Instant::now()) {
+            freed + self.collect_detached_nodes()
+        } else {
+            freed
+        }
+    }
+
+    /// Collect the JavaScript heap now and free every detached tree that
+    /// nothing reaches, including those whose wrappers script dropped. Returns
+    /// how many nodes were freed. Costs a pause proportional to the JavaScript
+    /// heap: [`free_detached_nodes`](Self::free_detached_nodes) calls it only
+    /// when it is worth it.
+    pub fn collect_detached_nodes(&mut self) -> usize {
+        let started_at = Instant::now();
+        let ctx = &self.runtime.ctx;
+        let freed = crate::detached::free_unreachable_detached_trees(ctx)
+            + crate::wrapped_trees::free_trees_script_no_longer_holds(ctx);
+        let detached_nodes = self.memory_counts().detached_nodes;
+        self.collection_schedule
+            .record(started_at, Instant::now(), detached_nodes);
+        freed
     }
 
     /// What the page keeps in memory now: nodes (attached and detached),
