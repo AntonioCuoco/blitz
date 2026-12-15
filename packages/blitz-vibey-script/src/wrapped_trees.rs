@@ -50,8 +50,19 @@ pub(crate) const NEW_WAITING_BYTES_BEFORE_COLLECTION: usize = 26 << 20;
 pub(crate) const MIN_TIME_BETWEEN_COLLECTIONS: Duration = Duration::from_secs(1);
 
 /// Collections take at most one part in this many of the time: after a
-/// collection lasting `d`, the next waits at least `d` times this
+/// collection lasting `d`, the next waits at least `d` times this (but never
+/// more than [`MAX_TIME_BETWEEN_COLLECTIONS`])
 pub(crate) const COLLECTION_TIME_SHARE_DIVISOR: u32 = 20;
+
+/// The longest time between two collections, when enough bytes wait.
+///
+/// Without it the schedule feeds on itself: a collection lasts longer the
+/// more there is to free, the pause after it is longer, so even more piles
+/// up for the next one (measured: 148, 254, 358, 506 ms… while the page kept
+/// growing). Freeing what the page dropped is work proportional to what it
+/// drops, which no pause can save; the pause only spreads the fixed cost of
+/// walking the JavaScript heap.
+pub(crate) const MAX_TIME_BETWEEN_COLLECTIONS: Duration = Duration::from_secs(5);
 
 /// The native data of an anchor: the wrappers of one detached tree
 #[derive(Trace, Finalize, JsData)]
@@ -93,8 +104,10 @@ impl CollectionSchedule {
         let Some(last_started_at) = self.last_started_at else {
             return enough_new_bytes;
         };
-        let pause = MIN_TIME_BETWEEN_COLLECTIONS
-            .max(self.last_duration.saturating_mul(COLLECTION_TIME_SHARE_DIVISOR));
+        let pause = self
+            .last_duration
+            .saturating_mul(COLLECTION_TIME_SHARE_DIVISOR)
+            .clamp(MIN_TIME_BETWEEN_COLLECTIONS, MAX_TIME_BETWEEN_COLLECTIONS);
         enough_new_bytes && now.saturating_duration_since(last_started_at) >= pause
     }
 
@@ -266,10 +279,13 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_collection_delays_the_next_one_a_lot() {
+    fn a_slow_collection_never_delays_the_next_one_past_the_longest_pause() {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
-        schedule.record(start, start + Duration::from_secs(1000), 0);
-        assert!(!schedule.is_due(usize::MAX, start + Duration::from_secs(3600)));
+        // 2 s would ask for a 40 s pause
+        schedule.record(start, start + Duration::from_secs(2), 0);
+        let just_before = start + MAX_TIME_BETWEEN_COLLECTIONS - Duration::from_millis(1);
+        assert!(!schedule.is_due(usize::MAX, just_before));
+        assert!(schedule.is_due(usize::MAX, start + MAX_TIME_BETWEEN_COLLECTIONS));
     }
 }
