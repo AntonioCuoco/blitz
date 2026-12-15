@@ -251,20 +251,51 @@
     // them to `__blitz_deliver_mutations` after each microtask checkpoint, as
     // `[seq, type, target, node, attributeName, previousSibling, removed]`
     // arrays. Records have no `oldValue`.
+    //
+    // As in the standard, each node has its list of registered observers
+    // (`registrationsOf`, a WeakMap: the node keeps its observers alive) and
+    // an observer only holds weak references to the nodes it observes. So an
+    // observed node that is removed and dropped is freed with its observers,
+    // without `disconnect()`, and delivering a record only looks at the
+    // observers of the target and its ancestors, not at every observer.
     {
-        const observers = new Set();
-        // Whether `node` is `ancestor` or inside it. Nodes removed in the batch
-        // being delivered still count as inside their former parent, so that
-        // changes made to a node just before its removal are reported to
-        // subtree observers of its old ancestors (the spec's "transient
-        // registered observers").
-        const isWithin = (ancestor, node, formerParents) => {
+        const registrationsOf = new WeakMap(); // node -> [{ observer, options, since }]
+        // The observers of `target` and of its ancestors (subtree ones only)
+        // interested in `raw`, each once. Nodes removed in the batch being
+        // delivered still count as inside their former parent, so that changes
+        // made to a node just before its removal are reported to subtree
+        // observers of its old ancestors (the spec's "transient registered
+        // observers").
+        // Only nodes with a wrapper can have registrations, so the walk asks
+        // Rust for the existing wrappers of the ancestors instead of creating
+        // one per ancestor with `parentNode`.
+        const interestedObservers = (raw, formerParents) => {
+            const [seq, type, target, , attributeName] = raw;
+            const interested = new Set();
             const seen = new Set();
-            for (let n = node; n && !seen.has(n); n = n.parentNode ?? formerParents.get(n)) {
-                if (n === ancestor) return true;
-                seen.add(n);
+            for (let start = target; start && !seen.has(start); ) {
+                const chain = __blitz_wrapped_ancestors(start);
+                for (const n of chain) {
+                    if (seen.has(n)) break;
+                    seen.add(n);
+                    const registrations = registrationsOf.get(n);
+                    if (!registrations) continue;
+                    for (const { observer, options, since } of registrations) {
+                        if (seq < since || (n !== target && !options.subtree)) continue;
+                        if (wantsRecord(options, type, attributeName)) interested.add(observer);
+                    }
+                }
+                // A tree removed in this batch continues at its former parent
+                const top = chain[chain.length - 1];
+                start = top && !__blitz_has_parent(top) ? formerParents.get(top) : undefined;
             }
-            return false;
+            return interested;
+        };
+        const wantsRecord = (options, type, attributeName) => {
+            if (type === "childList") return Boolean(options.childList);
+            if (type === "characterData") return Boolean(options.characterData);
+            if (!options.attributes) return false;
+            return !options.attributeFilter || [...options.attributeFilter].includes(attributeName);
         };
         const nodeList = (nodes) => {
             const list = nodes.slice();
@@ -273,7 +304,11 @@
         };
         class MutationObserver {
             #callback;
-            #registrations = [];
+            // Weak references to the observed nodes (the standard's "node
+            // list"), so that `disconnect()` can find its registrations
+            #observed = [];
+            // How long `#observed` may grow before the dead references are dropped
+            #observedPruneAt = 16;
             #queue = [];
             constructor(callback) {
                 if (typeof callback !== "function") {
@@ -296,42 +331,45 @@
                     throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
                 }
                 const since = __blitz_observe_mutations();
-                const existing = this.#registrations.find((r) => r.target === target);
+                let registrations = registrationsOf.get(target);
+                if (!registrations) registrationsOf.set(target, (registrations = []));
+                const existing = registrations.find((r) => r.observer === this);
                 if (existing) {
                     existing.options = options;
-                } else {
-                    this.#registrations.push({ target, options, since });
+                    return;
                 }
-                observers.add(this);
+                registrations.push({ observer: this, options, since });
+                this.#observed.push(new WeakRef(target));
+                if (this.#observed.length >= this.#observedPruneAt) {
+                    this.#observed = this.#observed.filter((ref) => ref.deref() !== undefined);
+                    this.#observedPruneAt = Math.max(16, this.#observed.length * 2);
+                }
             }
             disconnect() {
-                this.#registrations = [];
+                for (const ref of this.#observed) {
+                    const node = ref.deref();
+                    const registrations = node && registrationsOf.get(node);
+                    if (!registrations) continue;
+                    const index = registrations.findIndex((r) => r.observer === this);
+                    if (index !== -1) registrations.splice(index, 1);
+                    if (registrations.length === 0) registrationsOf.delete(node);
+                }
+                this.#observed = [];
                 this.#queue = [];
-                observers.delete(this);
             }
             takeRecords() {
                 const records = this.#queue;
                 this.#queue = [];
                 return records;
             }
-            // Queue the records this observer is interested in. Returns true if any.
-            static enqueue(observer, raw, formerParents) {
-                return observer.#enqueue(raw, formerParents);
+            static enqueue(observer, raw) {
+                observer.#enqueue(raw);
             }
             static notify(observer) {
                 observer.#notify();
             }
-            #enqueue(raw, formerParents) {
-                const [seq, type, target, node, attributeName, previousSibling, removed] = raw;
-                const interested = this.#registrations.some(({ target: observed, options, since }) => {
-                    if (seq < since) return false;
-                    if (observed !== target && !(options.subtree && isWithin(observed, target, formerParents))) return false;
-                    if (type === "childList") return Boolean(options.childList);
-                    if (type === "characterData") return Boolean(options.characterData);
-                    if (!options.attributes) return false;
-                    return !options.attributeFilter || [...options.attributeFilter].includes(attributeName);
-                });
-                if (!interested) return false;
+            #enqueue(raw) {
+                const [, type, target, node, attributeName, previousSibling, removed] = raw;
                 this.#queue.push({
                     type,
                     target,
@@ -343,7 +381,6 @@
                     attributeNamespace: null,
                     oldValue: null,
                 });
-                return true;
             }
             #notify() {
                 const records = this.takeRecords();
@@ -363,6 +400,8 @@
         globalThis.MutationObserver = MutationObserver;
         globalThis.WebKitMutationObserver = MutationObserver;
         globalThis.__blitz_deliver_mutations = function (records) {
+            // Observers in the order they first got a record (the standard's
+            // "pending mutation observers")
             const notified = new Set();
             const formerParents = new Map();
             for (const [, type, target, node, , , removed] of records) {
@@ -371,8 +410,9 @@
                 }
             }
             for (const raw of records) {
-                for (const observer of observers) {
-                    if (enqueue(observer, raw, formerParents)) notified.add(observer);
+                for (const observer of interestedObservers(raw, formerParents)) {
+                    enqueue(observer, raw);
+                    notified.add(observer);
                 }
             }
             for (const observer of notified) notify(observer);
@@ -693,6 +733,8 @@
     // `BroadcastChannel`: there is a single document, so messages only travel
     // between channels of the same name within it
     if (typeof globalThis.BroadcastChannel === "undefined") {
+        // Kept until `close()`, as in browsers for a channel that may still
+        // receive messages
         const channels = new Set();
         class BroadcastChannel extends EventTarget {
             #name;
@@ -744,20 +786,58 @@
                 Object.defineProperty(this, "matches", { value: Boolean(options.matches), configurable: true });
             }
         }
-        // Every list is kept, so that it can fire `change` when the viewport changes
+        // Weak references to every list, to update them when the viewport
+        // changes. A list nobody holds and nobody listens to is freed: pages
+        // and frameworks call `matchMedia` again and again.
         const lists = new Set();
+        // The lists with `change` listeners or an `onchange` handler: kept
+        // alive, as in browsers, so that they can still fire `change`
+        // (`matchMedia(q).addListener(f)` keeps no reference to the list)
+        const listening = new Set();
+        const captureOf = (options) =>
+            typeof options === "boolean" ? options : Boolean(options && options.capture);
         let constructing = false;
         class MediaQueryList extends EventTarget {
             #query;
             #media;
             #matches;
+            #onchange = null;
+            // `change` listeners: callback -> the capture flags it was added with.
+            // `once` listeners stay counted after they run: in doubt, keep.
+            #changeListeners = new Map();
             constructor(query) {
                 if (!constructing) throw new TypeError("Illegal constructor");
                 super();
                 this.#query = query;
                 [this.#matches, this.#media] = __blitz_match_media(query);
-                this.onchange = null;
-                lists.add(this);
+                lists.add(new WeakRef(this));
+            }
+            get onchange() {
+                return this.#onchange;
+            }
+            set onchange(handler) {
+                this.#onchange = typeof handler === "function" || (typeof handler === "object" && handler !== null) ? handler : null;
+                this.#updateListening();
+            }
+            addEventListener(type, callback, options) {
+                super.addEventListener(type, callback, options);
+                if (String(type) !== "change" || callback == null) return;
+                let captures = this.#changeListeners.get(callback);
+                if (!captures) this.#changeListeners.set(callback, (captures = new Set()));
+                captures.add(captureOf(options));
+                this.#updateListening();
+            }
+            removeEventListener(type, callback, options) {
+                super.removeEventListener(type, callback, options);
+                const captures = String(type) === "change" && this.#changeListeners.get(callback);
+                if (!captures) return;
+                captures.delete(captureOf(options));
+                if (captures.size === 0) this.#changeListeners.delete(callback);
+                this.#updateListening();
+            }
+            #updateListening() {
+                if (this.#onchange !== null || this.#changeListeners.size > 0) listening.add(this);
+                else listening.delete(this);
             }
             get media() {
                 return this.#media;
@@ -795,15 +875,92 @@
             }
         };
         globalThis.__blitz_media_changed = function () {
-            for (const list of lists) updateList(list);
+            for (const ref of [...lists]) {
+                const list = ref.deref();
+                if (list) updateList(list);
+                else lists.delete(ref);
+            }
         };
     }
 
     // `IntersectionObserver` and `ResizeObserver`, measured with
     // `getBoundingClientRect`. Rust calls `__blitz_update_layout_observers`
     // after the DOM or the viewport changed.
+    //
+    // As in browsers, an observer holds its targets weakly and each target
+    // keeps its observers alive: an observed element that is removed and
+    // dropped is freed without `unobserve()`, with the observers only it kept.
     {
+        // Weak references to the observers with targets, for the updates
         const layoutObservers = new Set();
+        const layoutObserverRefs = new WeakMap(); // observer -> its WeakRef in `layoutObservers`
+        const observersOfTarget = new WeakMap(); // target -> Set of observers (keeps them alive)
+        const registerLayoutObserver = (observer) => {
+            if (layoutObserverRefs.has(observer)) return;
+            const ref = new WeakRef(observer);
+            layoutObserverRefs.set(observer, ref);
+            layoutObservers.add(ref);
+        };
+        const unregisterLayoutObserver = (observer) => {
+            const ref = layoutObserverRefs.get(observer);
+            if (!ref) return;
+            layoutObservers.delete(ref);
+            layoutObserverRefs.delete(observer);
+        };
+        // The targets of one observer, with the state of each, held weakly
+        class WeakTargets {
+            #owner;
+            #entries = []; // { ref: WeakRef(target), state }
+            #entryOf = new WeakMap(); // target -> entry
+            constructor(owner) {
+                this.#owner = owner;
+            }
+            has(target) {
+                return this.#entryOf.has(target);
+            }
+            set(target, state) {
+                const existing = this.#entryOf.get(target);
+                if (existing) {
+                    existing.state = state;
+                    return;
+                }
+                const entry = { ref: new WeakRef(target), state };
+                this.#entryOf.set(target, entry);
+                this.#entries.push(entry);
+                let observers = observersOfTarget.get(target);
+                if (!observers) observersOfTarget.set(target, (observers = new Set()));
+                observers.add(this.#owner);
+            }
+            delete(target) {
+                const entry = this.#entryOf.get(target);
+                if (!entry) return;
+                this.#entryOf.delete(target);
+                this.#entries.splice(this.#entries.indexOf(entry), 1);
+                this.#release(target);
+            }
+            clear() {
+                for (const { ref } of this.#entries) {
+                    const target = ref.deref();
+                    if (target) this.#release(target);
+                }
+                this.#entries = [];
+                this.#entryOf = new WeakMap();
+            }
+            // The live targets and their state (the dead ones are dropped)
+            *[Symbol.iterator]() {
+                this.#entries = this.#entries.filter(({ ref }) => ref.deref() !== undefined);
+                for (const { ref, state } of [...this.#entries]) {
+                    const target = ref.deref();
+                    if (target) yield [target, state];
+                }
+            }
+            #release(target) {
+                const observers = observersOfTarget.get(target);
+                if (!observers) return;
+                observers.delete(this.#owner);
+                if (observers.size === 0) observersOfTarget.delete(target);
+            }
+        }
         const rect = (x, y, width, height) => new DOMRectReadOnly(x, y, width, height);
         const parseMargin = (margin) => {
             const parts = String(margin ?? "0px").trim().split(/\s+/);
@@ -821,7 +978,7 @@
 
         class IntersectionObserver {
             #callback;
-            #targets = new Map();
+            #targets = new WeakTargets(this);
             #margin;
             #queue = [];
             constructor(callback, options = {}) {
@@ -844,7 +1001,7 @@
                 if (this.#targets.has(target)) return;
                 // -2: never reported, so the first update always notifies
                 this.#targets.set(target, { thresholdIndex: -2, intersecting: false });
-                layoutObservers.add(this);
+                registerLayoutObserver(this);
                 __blitz_observe_layout();
             }
             unobserve(target) {
@@ -852,7 +1009,7 @@
             }
             disconnect() {
                 this.#targets.clear();
-                layoutObservers.delete(this);
+                unregisterLayoutObserver(this);
             }
             takeRecords() {
                 const records = this.#queue;
@@ -930,7 +1087,7 @@
         };
         class ResizeObserver {
             #callback;
-            #targets = new Map();
+            #targets = new WeakTargets(this);
             constructor(callback) {
                 if (typeof callback !== "function") {
                     throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
@@ -940,7 +1097,7 @@
             observe(target, options = {}) {
                 // The size last reported: none yet (0x0 is not reported)
                 this.#targets.set(target, { box: options.box ?? "content-box", width: 0, height: 0 });
-                layoutObservers.add(this);
+                registerLayoutObserver(this);
                 __blitz_observe_layout();
             }
             unobserve(target) {
@@ -948,7 +1105,7 @@
             }
             disconnect() {
                 this.#targets.clear();
-                layoutObservers.delete(this);
+                unregisterLayoutObserver(this);
             }
             update() {
                 const entries = [];
@@ -979,7 +1136,12 @@
         globalThis.IntersectionObserver = IntersectionObserver;
         globalThis.ResizeObserver = ResizeObserver;
         globalThis.__blitz_update_layout_observers = function () {
-            for (const observer of [...layoutObservers]) {
+            for (const ref of [...layoutObservers]) {
+                const observer = ref.deref();
+                if (!observer) {
+                    layoutObservers.delete(ref);
+                    continue;
+                }
                 try {
                     observer.update();
                 } catch (error) {

@@ -150,6 +150,50 @@ pub(crate) fn enable_delivery(
     Ok(JsValue::from(state.mutation_log.next_seq() as f64))
 }
 
+/// `__blitz_wrapped_ancestors(node)`: the JavaScript wrappers that already
+/// exist for `node` and its ancestors, nearest first. Nodes without a wrapper
+/// are skipped and none is created: a node script never touched cannot have
+/// a `MutationObserver` registered on it. Not a node (or a freed node): `[]`.
+pub(crate) fn wrapped_ancestors(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let wrappers: Vec<JsValue> = {
+        let doc = ctx.doc.borrow();
+        let state = ctx.state.borrow();
+        let mut wrappers = Vec::new();
+        let mut current = args.first().and_then(crate::dom::node_id_of_value);
+        while let Some(node_id) = current {
+            let Some(node) = doc.get_node(node_id) else { break };
+            if let Some(wrapper) = state.node_wrappers.get(&node_id) {
+                wrappers.push(wrapper.clone().into());
+            }
+            current = node.parent;
+        }
+        wrappers
+    };
+    Ok(JsArray::from_iter(wrappers, context).into())
+}
+
+/// `__blitz_has_parent(node)`: whether `node` has a parent, without creating
+/// a wrapper for it as `parentNode` would. Not a node (or a freed node): false.
+pub(crate) fn has_parent(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let doc = ctx.doc.borrow();
+    let has_parent = args
+        .first()
+        .and_then(crate::dom::node_id_of_value)
+        .and_then(|node_id| doc.get_node(node_id))
+        .is_some_and(|node| node.parent.is_some());
+    Ok(JsValue::from(has_parent))
+}
+
 impl ScriptRuntime {
     /// Process the mutations made since the last call: queue `load` events for
     /// inserted `<link>` elements, and pass the records to the bootstrap's

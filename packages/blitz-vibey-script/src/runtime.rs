@@ -226,6 +226,16 @@ impl ScriptRuntime {
                 break;
             }
         }
+        self.clear_kept_objects();
+    }
+
+    /// Let go of the objects `WeakRef.prototype.deref()` kept alive, as at the
+    /// end of every microtask checkpoint in the HTML standard. Boa does it only
+    /// after a round with jobs: without this, a target read through a
+    /// `WeakRef` in a task without promise jobs would stay alive until some
+    /// later task queued one.
+    pub fn clear_kept_objects(&mut self) {
+        self.context.clear_kept_objects();
     }
 
     /// Set the value exposed as `document.readyState`

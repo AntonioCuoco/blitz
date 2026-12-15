@@ -245,6 +245,13 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         0,
         super::mutations::enable_delivery,
     );
+    register_global_fn(
+        context,
+        "__blitz_wrapped_ancestors",
+        1,
+        super::mutations::wrapped_ancestors,
+    );
+    register_global_fn(context, "__blitz_has_parent", 1, super::mutations::has_parent);
 
     // Navigation (`location.assign`, `window.open`...) and `form.submit()`
     register_global_fn(context, "__blitz_navigate", 1, window::navigate);
