@@ -375,14 +375,19 @@ impl ScriptDocument {
     /// when it is worth it.
     pub fn collect_detached_nodes(&mut self) -> usize {
         let started_at = Instant::now();
+        let waiting_before = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
         // Between tasks nothing may stay alive just because a `WeakRef` was read
         self.runtime.clear_kept_objects();
         let ctx = &self.runtime.ctx;
         let freed = crate::detached::free_unreachable_detached_trees(ctx)
             + crate::wrapped_trees::free_trees_script_no_longer_holds(ctx);
         let waiting_bytes = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
-        self.collection_schedule
-            .record(started_at, Instant::now(), waiting_bytes);
+        self.collection_schedule.record(
+            started_at,
+            Instant::now(),
+            waiting_before.saturating_sub(waiting_bytes),
+            waiting_bytes,
+        );
         freed
     }
 

@@ -49,32 +49,31 @@ pub(crate) const NEW_WAITING_BYTES_BEFORE_COLLECTION: usize = 26 << 20;
 /// The shortest time between two collections
 pub(crate) const MIN_TIME_BETWEEN_COLLECTIONS: Duration = Duration::from_secs(1);
 
-/// Collections take at most one part in this many of the time: after a
-/// collection lasting `d`, the next waits at least `d` times this (but never
-/// more than [`MAX_TIME_BETWEEN_COLLECTIONS`])
+/// Collections take at most one part in this many of the time: the next
+/// collection waits this many times the cost of collecting one batch of
+/// [`NEW_WAITING_BYTES_BEFORE_COLLECTION`] (see [`CollectionSchedule::record`])
 pub(crate) const COLLECTION_TIME_SHARE_DIVISOR: u32 = 20;
 
-/// The longest time between two collections, when enough bytes wait.
-///
-/// Without it the schedule feeds on itself: a collection lasts longer the
-/// more there is to free, the pause after it is longer, so even more piles
-/// up for the next one (measured: 148, 254, 358, 506 ms… while the page kept
-/// growing). Freeing what the page dropped is work proportional to what it
-/// drops, which no pause can save; the pause only spreads the fixed cost of
-/// walking the JavaScript heap.
+/// The longest time between two collections, when enough bytes wait: a
+/// guard, so that one very slow collection cannot stop the next ones for long.
 pub(crate) const MAX_TIME_BETWEEN_COLLECTIONS: Duration = Duration::from_secs(5);
 
-/// The native data of an anchor: the wrappers of one detached tree
+/// The native data of an anchor: the wrappers of one detached tree, and the
+/// node of each (same order)
 #[derive(Trace, Finalize, JsData)]
 struct GroupAnchor {
     wrappers: Vec<JsObject>,
+    #[unsafe_ignore_trace]
+    node_ids: Vec<NodeId>,
 }
 
 /// When the next collection is worth its pause
 #[derive(Default)]
 pub(crate) struct CollectionSchedule {
     last_started_at: Option<Instant>,
-    last_duration: Duration,
+    /// What the last collection cost per batch of
+    /// [`NEW_WAITING_BYTES_BEFORE_COLLECTION`] it freed
+    last_cost_per_batch: Duration,
     /// The fewest bytes seen waiting since the last collection
     fewest_waiting_bytes: usize,
 }
@@ -105,17 +104,32 @@ impl CollectionSchedule {
             return enough_new_bytes;
         };
         let pause = self
-            .last_duration
+            .last_cost_per_batch
             .saturating_mul(COLLECTION_TIME_SHARE_DIVISOR)
             .clamp(MIN_TIME_BETWEEN_COLLECTIONS, MAX_TIME_BETWEEN_COLLECTIONS);
         enough_new_bytes && now.saturating_duration_since(last_started_at) >= pause
     }
 
-    /// Remember a collection which ran from `started_at` to `finished_at` and
-    /// left `waiting_bytes` waiting
-    pub(crate) fn record(&mut self, started_at: Instant, finished_at: Instant, waiting_bytes: usize) {
+    /// Remember a collection which ran from `started_at` to `finished_at`,
+    /// freed about `freed_bytes` and left `waiting_bytes` waiting.
+    ///
+    /// The pause is based on the cost per batch, not on the whole duration: a
+    /// collection lasts longer the more there is to free, so pausing in
+    /// proportion to it let even more pile up for the next one, which lasted
+    /// longer still (measured: 148, 254, 358, 506 ms… while the page kept
+    /// growing). Freeing what a page drops costs the same however it is
+    /// spread; only the fixed part (walking the live heap) needs spreading.
+    pub(crate) fn record(
+        &mut self,
+        started_at: Instant,
+        finished_at: Instant,
+        freed_bytes: usize,
+        waiting_bytes: usize,
+    ) {
+        let duration = finished_at.saturating_duration_since(started_at);
+        let batches = (freed_bytes / NEW_WAITING_BYTES_BEFORE_COLLECTION).max(1);
         self.last_started_at = Some(started_at);
-        self.last_duration = finished_at.saturating_duration_since(started_at);
+        self.last_cost_per_batch = duration / u32::try_from(batches).unwrap_or(u32::MAX);
         self.fewest_waiting_bytes = waiting_bytes;
     }
 }
@@ -138,10 +152,10 @@ pub(crate) fn free_trees_script_no_longer_holds(ctx: &DomCtx) -> usize {
     if groups.is_empty() {
         return 0;
     }
-    let weak_wrappers = anchor_and_weaken(&mut ctx.state.borrow_mut(), groups);
+    let weak_anchors = anchor_and_weaken(&mut ctx.state.borrow_mut(), groups);
     boa_gc::force_collect();
-    let dead_wrappers = restore_survivors(&mut ctx.state.borrow_mut(), weak_wrappers);
-    if dead_wrappers == 0 {
+    let dead_groups = restore_survivors(&mut ctx.state.borrow_mut(), weak_anchors);
+    if dead_groups == 0 {
         return 0;
     }
     crate::detached::free_unreachable_detached_trees(ctx)
@@ -171,54 +185,70 @@ fn wrapped_detached_groups(doc: &BaseDocument, state: &RuntimeState) -> Vec<Vec<
 }
 
 /// Give every group an anchor, and move its wrappers out of the cache.
-/// Returns weak handles to them: once this returns, only the anchors (held by
-/// the wrappers themselves) and script keep them alive.
-fn anchor_and_weaken(
-    state: &mut RuntimeState,
-    groups: Vec<Vec<NodeId>>,
-) -> Vec<(NodeId, WeakJsObject)> {
-    let mut weak_wrappers = Vec::new();
+/// Returns a weak handle to each anchor: once this returns, only the wrappers
+/// themselves and script keep an anchor alive, and an anchor keeps all its
+/// wrappers alive, so one weak handle per group tells whether the whole group
+/// survived. (A weak handle per wrapper would allocate one ephemeron each:
+/// enough of them start Boa's own collector in the middle of this loop.)
+fn anchor_and_weaken(state: &mut RuntimeState, groups: Vec<Vec<NodeId>>) -> Vec<WeakJsObject> {
+    let mut weak_anchors = Vec::with_capacity(groups.len());
     for members in groups {
-        let wrappers: Vec<(NodeId, JsObject)> = members
+        let (node_ids, wrappers): (Vec<NodeId>, Vec<JsObject>) = members
             .into_iter()
             .filter_map(|node_id| {
                 let wrapper = state.node_wrappers.remove(&node_id)?;
                 Some((node_id, wrapper))
             })
-            .collect();
-        let anchor = JsObject::from_proto_and_data(
-            None,
-            GroupAnchor {
-                wrappers: wrappers.iter().map(|(_, wrapper)| wrapper.clone()).collect(),
-            },
-        );
-        for (node_id, wrapper) in &wrappers {
-            set_node_anchor(wrapper, Some(anchor.clone()));
-            weak_wrappers.push((*node_id, wrapper.downgrade()));
+            .unzip();
+        let anchor = JsObject::from_proto_and_data(None, GroupAnchor { wrappers, node_ids });
+        if let Some(group) = anchor.downcast_ref::<GroupAnchor>() {
+            for wrapper in &group.wrappers {
+                set_node_anchor(wrapper, Some(anchor.clone()));
+            }
         }
+        weak_anchors.push(anchor.downgrade());
     }
-    weak_wrappers
+    weak_anchors
 }
 
-/// Put the wrappers that survived the collection back into the cache, without
-/// their anchor. Returns how many died.
-fn restore_survivors(state: &mut RuntimeState, weak_wrappers: Vec<(NodeId, WeakJsObject)>) -> usize {
-    let mut dead_wrappers = 0;
-    for (node_id, weak_wrapper) in weak_wrappers {
-        match weak_wrapper.upgrade() {
-            Some(wrapper) => {
-                set_node_anchor(&wrapper, None);
-                state.node_wrappers.insert(node_id, wrapper);
-            }
-            None => dead_wrappers += 1,
+/// Put the wrappers of the groups that survived the collection back into the
+/// cache, without their anchor. Returns how many groups died.
+fn restore_survivors(state: &mut RuntimeState, weak_anchors: Vec<WeakJsObject>) -> usize {
+    let mut dead_groups = 0;
+    for weak_anchor in weak_anchors {
+        let Some(anchor) = weak_anchor.upgrade() else {
+            dead_groups += 1;
+            continue;
+        };
+        let Some(group) = anchor.downcast_ref::<GroupAnchor>() else {
+            continue;
+        };
+        for (node_id, wrapper) in group.node_ids.iter().zip(&group.wrappers) {
+            set_node_anchor(wrapper, None);
+            state.node_wrappers.insert(*node_id, wrapper.clone());
         }
     }
-    dead_wrappers
+    dead_groups
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_collection_that_freed_a_lot_counts_its_cost_per_batch() {
+        let mut schedule = CollectionSchedule::default();
+        let start = Instant::now();
+        let many = usize::MAX;
+        // 400 ms for 8 batches: 50 ms a batch, so a pause of 1 s, not 8 s
+        let eight_batches = 8 * NEW_WAITING_BYTES_BEFORE_COLLECTION;
+        schedule.record(start, start + Duration::from_millis(400), eight_batches, 0);
+        assert!(schedule.is_due(many, start + Duration::from_secs(1)));
+        // The same 400 ms for less than a batch: a pause of 8 s, capped at 5 s
+        schedule.record(start, start + Duration::from_millis(400), 1, 0);
+        assert!(!schedule.is_due(many, start + Duration::from_secs(4)));
+        assert!(schedule.is_due(many, start + MAX_TIME_BETWEEN_COLLECTIONS));
+    }
 
     #[test]
     fn a_collection_waits_for_enough_new_waiting_bytes() {
@@ -233,7 +263,7 @@ mod tests {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
         let half = NEW_WAITING_BYTES_BEFORE_COLLECTION / 2;
-        schedule.record(start, start, 10 * half);
+        schedule.record(start, start, 0, 10 * half);
         let later = start + Duration::from_secs(60);
         assert!(!schedule.is_due(11 * half, later), "only half the bytes are new");
         schedule.note_waiting_bytes(half);
@@ -268,11 +298,11 @@ mod tests {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
         let many = usize::MAX;
-        schedule.record(start, start + Duration::from_millis(10), 0);
+        schedule.record(start, start + Duration::from_millis(10), 0, 0);
         assert!(!schedule.is_due(many, start + Duration::from_millis(999)));
         assert!(schedule.is_due(many, start + MIN_TIME_BETWEEN_COLLECTIONS));
 
-        schedule.record(start, start + Duration::from_millis(200), 0);
+        schedule.record(start, start + Duration::from_millis(200), 0, 0);
         let pause = Duration::from_millis(200) * COLLECTION_TIME_SHARE_DIVISOR;
         assert!(!schedule.is_due(many, start + pause - Duration::from_millis(1)));
         assert!(schedule.is_due(many, start + pause));
@@ -283,7 +313,7 @@ mod tests {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
         // 2 s would ask for a 40 s pause
-        schedule.record(start, start + Duration::from_secs(2), 0);
+        schedule.record(start, start + Duration::from_secs(2), 0, 0);
         let just_before = start + MAX_TIME_BETWEEN_COLLECTIONS - Duration::from_millis(1);
         assert!(!schedule.is_due(usize::MAX, just_before));
         assert!(schedule.is_due(usize::MAX, start + MAX_TIME_BETWEEN_COLLECTIONS));
