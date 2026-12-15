@@ -27,6 +27,8 @@ pub struct MemoryCounts {
     pub nodes_with_listeners: usize,
     /// `<canvas>` elements with 2D pixels
     pub canvases: usize,
+    /// The bytes taken by the pixels of those canvases
+    pub canvas_pixel_bytes: usize,
     /// WebAssembly modules compiled on this thread
     pub wasm_modules: usize,
     /// WebAssembly memories created on this thread
@@ -53,6 +55,7 @@ pub(crate) fn count(doc: &BaseDocument, state: &RuntimeState) -> MemoryCounts {
         .filter(|wrapper| crate::dom::has_node_listeners(wrapper))
         .count();
     counts.canvases = state.canvases.len();
+    counts.canvas_pixel_bytes = state.canvases.pixel_bytes();
     let (wasm_modules, wasm_memories) = crate::runtime::wasm::handle_counts();
     counts.wasm_modules = wasm_modules;
     counts.wasm_memories = wasm_memories;

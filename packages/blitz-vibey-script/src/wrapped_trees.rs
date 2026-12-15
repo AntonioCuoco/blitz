@@ -21,8 +21,9 @@
 //! properties script set on them, would die with the node in the page.
 //!
 //! The collection costs a pause proportional to the JavaScript heap, so it is
-//! scheduled ([`CollectionSchedule`]): only once enough new detached nodes
-//! wait, and never taking more than a small share of the time.
+//! scheduled ([`CollectionSchedule`]): only once enough memory may be waiting
+//! in detached trees (nodes, and canvas pixels, which weigh far more), and
+//! never taking more than a small share of the time.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -36,9 +37,14 @@ use crate::detached::{group_root, owners_of_owned_trees, runtime_pinned_nodes};
 use crate::dom::set_node_anchor;
 use crate::state::{DomCtx, RuntimeState};
 
-/// How many detached nodes must have appeared since the fewest seen after the
-/// last collection before collecting again (about 26 MiB of nodes in Rust)
-pub(crate) const NEW_DETACHED_NODES_BEFORE_COLLECTION: usize = 10_000;
+/// About how many bytes a detached node takes in Rust (measured in step 0:
+/// 3.6 GiB for 1.45 million nodes)
+pub(crate) const BYTES_PER_DETACHED_NODE_ESTIMATE: usize = 2_600;
+
+/// How many bytes may have started waiting in detached trees, since the
+/// fewest seen after the last collection, before collecting again: about
+/// 10 000 nodes, or 400 canvases of 128×128 pixels
+pub(crate) const NEW_WAITING_BYTES_BEFORE_COLLECTION: usize = 26 << 20;
 
 /// The shortest time between two collections
 pub(crate) const MIN_TIME_BETWEEN_COLLECTIONS: Duration = Duration::from_secs(1);
@@ -58,36 +64,46 @@ struct GroupAnchor {
 pub(crate) struct CollectionSchedule {
     last_started_at: Option<Instant>,
     last_duration: Duration,
-    /// The fewest detached nodes seen since the last collection
-    fewest_detached_nodes: usize,
+    /// The fewest bytes seen waiting since the last collection
+    fewest_waiting_bytes: usize,
+}
+
+/// The bytes which a collection might free, estimated from the counters:
+/// detached nodes, and the pixels of every canvas (attached ones only add a
+/// steady amount, which the schedule's baseline absorbs)
+pub(crate) fn waiting_bytes_estimate(counts: &crate::MemoryCounts) -> usize {
+    counts
+        .detached_nodes
+        .saturating_mul(BYTES_PER_DETACHED_NODE_ESTIMATE)
+        .saturating_add(counts.canvas_pixel_bytes)
 }
 
 impl CollectionSchedule {
-    /// Note how many detached nodes the document has now
-    pub(crate) fn note_detached_nodes(&mut self, detached_nodes: usize) {
-        self.fewest_detached_nodes = self.fewest_detached_nodes.min(detached_nodes);
+    /// Note how many bytes are waiting now (see [`waiting_bytes_estimate`])
+    pub(crate) fn note_waiting_bytes(&mut self, waiting_bytes: usize) {
+        self.fewest_waiting_bytes = self.fewest_waiting_bytes.min(waiting_bytes);
     }
 
-    /// Whether to collect now, with `detached_nodes` detached nodes waiting
-    pub(crate) fn is_due(&self, detached_nodes: usize, now: Instant) -> bool {
-        let enough_new_nodes = detached_nodes
+    /// Whether to collect now, with `waiting_bytes` waiting
+    pub(crate) fn is_due(&self, waiting_bytes: usize, now: Instant) -> bool {
+        let enough_new_bytes = waiting_bytes
             >= self
-                .fewest_detached_nodes
-                .saturating_add(NEW_DETACHED_NODES_BEFORE_COLLECTION);
+                .fewest_waiting_bytes
+                .saturating_add(NEW_WAITING_BYTES_BEFORE_COLLECTION);
         let Some(last_started_at) = self.last_started_at else {
-            return enough_new_nodes;
+            return enough_new_bytes;
         };
         let pause = MIN_TIME_BETWEEN_COLLECTIONS
             .max(self.last_duration.saturating_mul(COLLECTION_TIME_SHARE_DIVISOR));
-        enough_new_nodes && now.saturating_duration_since(last_started_at) >= pause
+        enough_new_bytes && now.saturating_duration_since(last_started_at) >= pause
     }
 
     /// Remember a collection which ran from `started_at` to `finished_at` and
-    /// left `detached_nodes` detached nodes
-    pub(crate) fn record(&mut self, started_at: Instant, finished_at: Instant, detached_nodes: usize) {
+    /// left `waiting_bytes` waiting
+    pub(crate) fn record(&mut self, started_at: Instant, finished_at: Instant, waiting_bytes: usize) {
         self.last_started_at = Some(started_at);
         self.last_duration = finished_at.saturating_duration_since(started_at);
-        self.fewest_detached_nodes = detached_nodes;
+        self.fewest_waiting_bytes = waiting_bytes;
     }
 }
 
@@ -192,29 +208,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_collection_waits_for_enough_new_detached_nodes() {
+    fn a_collection_waits_for_enough_new_waiting_bytes() {
         let schedule = CollectionSchedule::default();
         let now = Instant::now();
-        assert!(!schedule.is_due(NEW_DETACHED_NODES_BEFORE_COLLECTION - 1, now));
-        assert!(schedule.is_due(NEW_DETACHED_NODES_BEFORE_COLLECTION, now));
+        assert!(!schedule.is_due(NEW_WAITING_BYTES_BEFORE_COLLECTION - 1, now));
+        assert!(schedule.is_due(NEW_WAITING_BYTES_BEFORE_COLLECTION, now));
     }
 
     #[test]
-    fn a_collection_counts_from_the_fewest_detached_nodes_seen() {
+    fn a_collection_counts_from_the_fewest_waiting_bytes_seen() {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
-        schedule.record(start, start, 50_000);
+        let half = NEW_WAITING_BYTES_BEFORE_COLLECTION / 2;
+        schedule.record(start, start, 10 * half);
         let later = start + Duration::from_secs(60);
-        assert!(!schedule.is_due(55_000, later), "only 5 000 new nodes");
-        schedule.note_detached_nodes(1_000);
-        assert!(schedule.is_due(11_000, later));
+        assert!(!schedule.is_due(11 * half, later), "only half the bytes are new");
+        schedule.note_waiting_bytes(half);
+        assert!(schedule.is_due(3 * half, later));
+    }
+
+    #[test]
+    fn canvas_pixels_weigh_in_the_estimate() {
+        let nodes_only = crate::MemoryCounts {
+            detached_nodes: 100,
+            ..Default::default()
+        };
+        let with_pixels = crate::MemoryCounts {
+            canvas_pixel_bytes: 128 * 128 * 4,
+            ..nodes_only
+        };
+        assert_eq!(waiting_bytes_estimate(&nodes_only), 100 * BYTES_PER_DETACHED_NODE_ESTIMATE);
+        assert_eq!(
+            waiting_bytes_estimate(&with_pixels),
+            100 * BYTES_PER_DETACHED_NODE_ESTIMATE + 65_536
+        );
+        let absurd = crate::MemoryCounts {
+            detached_nodes: usize::MAX,
+            canvas_pixel_bytes: usize::MAX,
+            ..Default::default()
+        };
+        assert_eq!(waiting_bytes_estimate(&absurd), usize::MAX);
     }
 
     #[test]
     fn collections_are_spaced_by_their_own_cost() {
         let mut schedule = CollectionSchedule::default();
         let start = Instant::now();
-        let many = 1_000_000;
+        let many = usize::MAX;
         schedule.record(start, start + Duration::from_millis(10), 0);
         assert!(!schedule.is_due(many, start + Duration::from_millis(999)));
         assert!(schedule.is_due(many, start + MIN_TIME_BETWEEN_COLLECTIONS));

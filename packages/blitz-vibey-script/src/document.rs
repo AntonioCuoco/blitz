@@ -359,9 +359,9 @@ impl ScriptDocument {
     pub fn free_detached_nodes(&mut self) -> usize {
         self.last_detached_sweep = Some(Instant::now());
         let freed = crate::detached::free_unreachable_detached_trees(&self.runtime.ctx);
-        let detached_nodes = self.memory_counts().detached_nodes;
-        self.collection_schedule.note_detached_nodes(detached_nodes);
-        if self.collection_schedule.is_due(detached_nodes, Instant::now()) {
+        let waiting_bytes = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
+        self.collection_schedule.note_waiting_bytes(waiting_bytes);
+        if self.collection_schedule.is_due(waiting_bytes, Instant::now()) {
             freed + self.collect_detached_nodes()
         } else {
             freed
@@ -378,9 +378,9 @@ impl ScriptDocument {
         let ctx = &self.runtime.ctx;
         let freed = crate::detached::free_unreachable_detached_trees(ctx)
             + crate::wrapped_trees::free_trees_script_no_longer_holds(ctx);
-        let detached_nodes = self.memory_counts().detached_nodes;
+        let waiting_bytes = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
         self.collection_schedule
-            .record(started_at, Instant::now(), detached_nodes);
+            .record(started_at, Instant::now(), waiting_bytes);
         freed
     }
 

@@ -280,3 +280,27 @@ fn many_dropped_wrapped_nodes_are_collected_by_the_normal_sweep() {
     assert_eq!(after.detached_nodes, before.detached_nodes);
     assert_eq!(after.node_wrappers, before.node_wrappers);
 }
+
+#[test]
+fn dropped_canvases_are_collected_by_the_normal_sweep_by_their_weight() {
+    let mut doc = doc_from_html(PAGE);
+    eval(&mut doc, "document.createElement('span');");
+    doc.collect_detached_nodes();
+    let before = doc.memory_counts();
+    // Too few nodes to matter by themselves, but 450 × 64 KiB of pixels
+    eval(
+        &mut doc,
+        "for (let i = 0; i < 450; i++) {
+             const canvas = document.createElement('canvas');
+             canvas.width = 128;
+             canvas.height = 128;
+             canvas.getContext('2d').fillRect(0, 0, 128, 128);
+         }",
+    );
+    assert_eq!(doc.memory_counts().canvases, before.canvases + 450);
+    doc.free_detached_nodes();
+    let after = doc.memory_counts();
+    assert_eq!(after.canvases, before.canvases);
+    assert_eq!(after.canvas_pixel_bytes, before.canvas_pixel_bytes);
+    assert_eq!(after.detached_nodes, before.detached_nodes);
+}

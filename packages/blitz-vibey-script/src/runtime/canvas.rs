@@ -46,6 +46,15 @@ impl Canvases {
         self.map.len()
     }
 
+    /// How many bytes the pixels of all canvases take
+    pub(crate) fn pixel_bytes(&self) -> usize {
+        self.map
+            .values()
+            .filter_map(|canvas| canvas.pixmap.as_ref())
+            .map(|pixmap| pixmap.data().len())
+            .sum()
+    }
+
     /// Drop the pixels of a node that no longer exists
     pub(crate) fn forget(&mut self, node: NodeId) {
         self.map.remove(&node);
