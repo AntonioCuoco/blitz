@@ -24,13 +24,52 @@ use boa_engine::{
     Context, Finalize, JsData, JsNativeError, JsResult, JsString, NativeFunction, Trace,
 };
 
-use crate::state::{DomCtx, DomProtos};
+use crate::state::{DomCtx, DomProtos, ListenerMap};
 
-/// Native data attached to DOM node wrapper objects
+/// Native data attached to DOM node wrapper objects (and to the style objects
+/// of a node, which only use `node_id`)
 #[derive(Trace, Finalize, JsData)]
 pub(crate) struct NodeRef {
     #[unsafe_ignore_trace]
     pub node_id: NodeId,
+    /// The node's `addEventListener` listeners, by event type. They live here
+    /// and not in a table of the runtime so that the garbage collector traces
+    /// them through the wrapper instead of treating them as roots: a listener
+    /// which closes over its own node must not keep that node alive forever
+    /// (Iris B3, step 3). Only the cached wrapper of
+    /// [`RuntimeState::node_wrappers`](crate::state::RuntimeState::node_wrappers)
+    /// has entries here.
+    pub listeners: ListenerMap,
+}
+
+impl NodeRef {
+    /// The native data of a new wrapper for `node_id`, without listeners
+    pub(crate) fn new(node_id: NodeId) -> Self {
+        Self {
+            node_id,
+            listeners: ListenerMap::new(),
+        }
+    }
+}
+
+/// Run `edit` on the listeners kept in a node wrapper (`None` if `wrapper` is
+/// not a node wrapper).
+///
+/// The wrapper stays borrowed while `edit` runs: `edit` must not run
+/// JavaScript.
+pub(crate) fn edit_node_listeners<R>(
+    wrapper: &JsObject,
+    edit: impl FnOnce(&mut ListenerMap) -> R,
+) -> Option<R> {
+    let mut node_ref = wrapper.downcast_mut::<NodeRef>()?;
+    Some(edit(&mut node_ref.listeners))
+}
+
+/// Whether a node wrapper holds at least one listener
+pub(crate) fn has_node_listeners(wrapper: &JsObject) -> bool {
+    wrapper
+        .downcast_ref::<NodeRef>()
+        .is_some_and(|node_ref| node_ref.listeners.values().any(|list| !list.is_empty()))
 }
 
 /// Fetch the [`DomCtx`] from the Boa context's host-defined data
@@ -92,7 +131,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         (proto, is_body)
     };
 
-    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef { node_id });
+    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id));
     if is_body {
         define_window_forwarding_handlers(&wrapper, context);
     }

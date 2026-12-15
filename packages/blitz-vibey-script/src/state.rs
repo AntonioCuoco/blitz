@@ -62,8 +62,11 @@ impl Default for TimeOrigin {
     }
 }
 
-/// An event listener registered via `addEventListener`
-#[derive(Clone)]
+/// An event listener registered via `addEventListener`.
+///
+/// Traced, because the listeners of a node live inside its wrapper (see
+/// [`NodeRef`](crate::dom::NodeRef)): the garbage collector must see them.
+#[derive(Clone, Trace, Finalize)]
 pub(crate) struct Listener {
     pub callback: JsObject,
     pub capture: bool,
@@ -87,11 +90,13 @@ pub(crate) struct RuntimeState {
     /// DOM wrappers must be cached so that a given DOM node is always represented
     /// by the *same* JS object: scripts rely on object identity (`===`) and on
     /// expando properties persisting across accesses.
+    ///
+    /// The wrapper also holds the node's `addEventListener` listeners (see
+    /// [`NodeRef`](crate::dom::NodeRef)), so a node with listeners always has
+    /// a wrapper here.
     pub node_wrappers: HashMap<NodeId, JsObject>,
     /// The document's single JS Selection wrapper.
     pub selection: Option<JsObject>,
-    /// Event listeners registered on nodes, keyed by node id then event type.
-    pub node_listeners: HashMap<NodeId, ListenerMap>,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
     /// Pending timers (`setTimeout`/`setInterval`/`requestAnimationFrame`)

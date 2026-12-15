@@ -23,7 +23,7 @@ pub struct MemoryCounts {
     pub layout_blocks: usize,
     /// Nodes with a cached JavaScript wrapper
     pub node_wrappers: usize,
-    /// Nodes with at least one `addEventListener` entry
+    /// Nodes with at least one `addEventListener` listener
     pub nodes_with_listeners: usize,
     /// `<canvas>` elements with 2D pixels
     pub canvases: usize,
@@ -47,7 +47,11 @@ pub(crate) fn count(doc: &BaseDocument, state: &RuntimeState) -> MemoryCounts {
         }
     }
     counts.node_wrappers = state.node_wrappers.len();
-    counts.nodes_with_listeners = state.node_listeners.len();
+    counts.nodes_with_listeners = state
+        .node_wrappers
+        .values()
+        .filter(|wrapper| crate::dom::has_node_listeners(wrapper))
+        .count();
     counts.canvases = state.canvases.len();
     let (wasm_modules, wasm_memories) = crate::runtime::wasm::handle_counts();
     counts.wasm_modules = wasm_modules;

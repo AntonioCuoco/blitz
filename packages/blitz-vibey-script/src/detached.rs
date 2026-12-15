@@ -6,8 +6,9 @@
 //! stayed in memory until the page was closed.
 //!
 //! A detached tree is freed as a whole when none of its nodes is "pinned":
-//! - a node with a JavaScript wrapper (script may still hold it; step 4 of the
-//!   design will let unreachable wrappers go too);
+//! - a node with a JavaScript wrapper (script may still hold it, and the
+//!   wrapper holds the node's listeners; step 4 of the design will let
+//!   unreachable wrappers go too);
 //! - a node the runtime still needs: a `<script>` waiting to run or running,
 //!   a `<link>` waiting for its `load` event, a node named by a mutation
 //!   record not yet delivered to `MutationObserver`s.
@@ -63,7 +64,6 @@ pub(crate) fn free_unreachable_detached_trees(ctx: &DomCtx) -> usize {
 /// The nodes that keep their whole tree alive (see the module docs)
 fn pinned_nodes(state: &RuntimeState) -> Vec<NodeId> {
     let mut pinned: Vec<NodeId> = state.node_wrappers.keys().copied().collect();
-    pinned.extend(state.node_listeners.keys().copied());
     pinned.extend(state.pending_scripts.iter().copied());
     pinned.extend(state.current_script);
     pinned.extend(state.pending_link_loads.iter().copied());
@@ -112,7 +112,6 @@ fn forget_freed_nodes(state: &mut RuntimeState, freed: &[NodeId]) {
     for node_id in freed {
         state.started_scripts.remove(node_id);
         state.canvases.forget(*node_id);
-        state.node_listeners.remove(node_id);
         state.node_wrappers.remove(node_id);
     }
 }

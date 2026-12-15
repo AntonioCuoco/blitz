@@ -213,25 +213,19 @@ impl ScriptRuntime {
         let ctx = self.ctx.clone();
         let context = &mut self.context;
 
-        // Fast path: bail if no listener of this type could possibly be registered
+        // Fast path: bail if no listener of this type could possibly be registered.
+        // Listeners and `on<event>` handlers of a node can only exist on nodes
+        // that script has touched, i.e. nodes with a cached wrapper.
         let may_have_listeners = {
             let state = ctx.state.borrow();
-            let registry_hit = chain.iter().any(|node_id| {
-                state
-                    .node_listeners
-                    .get(node_id)
-                    .and_then(|map| map.get(name))
-                    .is_some_and(|listeners| !listeners.is_empty())
-            }) || state
+            let window_hit = state
                 .window_listeners
                 .get(name)
                 .is_some_and(|listeners| !listeners.is_empty());
-            // `on<event>` handlers can only exist on nodes that script has touched
-            // (i.e. nodes with a cached wrapper)
             let wrapper_hit = chain
                 .iter()
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
+            window_hit || wrapper_hit
         };
         if !may_have_listeners {
             return false;
@@ -449,20 +443,15 @@ pub(crate) fn dispatch_along_chain(
         // Gather listeners for this node: `addEventListener` listeners plus
         // an `on<event>` property handler (if any)
         let mut callbacks: Vec<JsObject> = Vec::new();
-        {
-            let mut state = ctx.state.borrow_mut();
-            if let Some(listeners) = state
-                .node_listeners
-                .get_mut(&node_id)
-                .and_then(|map| map.get_mut(name))
-            {
-                callbacks.extend(listeners.iter().map(|l| l.callback.clone()));
-                // `once` listeners are removed at dispatch time
-                listeners.retain(|l| !l.once);
-            }
-        }
         let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
         if let Some(wrapper) = wrapper {
+            crate::dom::edit_node_listeners(&wrapper, |by_type| {
+                if let Some(listeners) = by_type.get_mut(name) {
+                    callbacks.extend(listeners.iter().map(|l| l.callback.clone()));
+                    // `once` listeners are removed at dispatch time
+                    listeners.retain(|l| !l.once);
+                }
+            });
             if let Ok(handler) = wrapper.get(on_name.clone(), context) {
                 if let Some(handler) = handler.as_object() {
                     if handler.is_callable() {
@@ -548,7 +537,7 @@ fn call_window_listeners(
     crate::dom::define_value(event_obj, "currentTarget", global.clone(), context);
     let callbacks = listeners
         .into_iter()
-        .map(|listener| listener.callback)
+        .map(|listener| listener.callback.clone())
         .chain(handler);
     for callback in callbacks {
         if let Err(error) = callback.call(&global, &[event_obj.clone().into()], context) {

@@ -143,6 +143,6 @@ pub(super) fn get_computed_style(
             .into());
     };
     let proto = ctx.state.borrow().protos().computed_style.clone();
-    let obj = JsObject::from_proto_and_data(Some(proto), NodeRef { node_id });
+    let obj = JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id));
     Ok(wrap_style_object(obj, context))
 }

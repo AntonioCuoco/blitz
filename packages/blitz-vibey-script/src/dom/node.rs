@@ -9,8 +9,8 @@ use boa_engine::value::JsValue;
 use boa_engine::{Context, JsNativeError, JsResult};
 
 use super::{
-    define_accessor, define_method, dom_ctx, js_str, node_id_of_value, node_or_null, node_wrapper,
-    this_node_id, to_rust_string,
+    define_accessor, define_method, dom_ctx, edit_node_listeners, js_str, node_id_of_value,
+    node_or_null, node_wrapper, this_node_id, to_rust_string,
 };
 use crate::state::Listener;
 
@@ -762,25 +762,24 @@ fn add_event_listener(
         None => {}
     }
 
-    let mut state = ctx.state.borrow_mut();
-    let listeners = state
-        .node_listeners
-        .entry(node_id)
-        .or_default()
-        .entry(event_type)
-        .or_default();
-
-    // Duplicate listeners (same callback + capture flag) are ignored
-    if !listeners
-        .iter()
-        .any(|l| JsObject::equals(&l.callback, &callback) && l.capture == capture)
-    {
-        listeners.push(Listener {
-            callback,
-            capture,
-            once,
-        });
-    }
+    // Always the node's cached wrapper, even when `this` is another object
+    // carrying the node id (`Node.prototype.addEventListener.call(el.style, …)`):
+    // dispatch only reads the listeners of the cached wrapper.
+    let wrapper = node_wrapper(&ctx, node_id, context);
+    edit_node_listeners(&wrapper, |by_type| {
+        let listeners = by_type.entry(event_type).or_default();
+        // Duplicate listeners (same callback + capture flag) are ignored
+        if !listeners
+            .iter()
+            .any(|l| JsObject::equals(&l.callback, &callback) && l.capture == capture)
+        {
+            listeners.push(Listener {
+                callback,
+                capture,
+                once,
+            });
+        }
+    });
 
     Ok(JsValue::undefined())
 }
@@ -807,13 +806,19 @@ fn remove_event_listener(
         None => false,
     };
 
-    let mut state = ctx.state.borrow_mut();
-    if let Some(listeners) = state
-        .node_listeners
-        .get_mut(&node_id)
-        .and_then(|map| map.get_mut(&event_type))
-    {
-        listeners.retain(|l| !(JsObject::equals(&l.callback, &callback) && l.capture == capture));
+    // A node without a cached wrapper has no listeners to remove
+    let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
+    if let Some(wrapper) = wrapper {
+        edit_node_listeners(&wrapper, |by_type| {
+            if let Some(listeners) = by_type.get_mut(&event_type) {
+                listeners.retain(|l| {
+                    !(JsObject::equals(&l.callback, &callback) && l.capture == capture)
+                });
+                if listeners.is_empty() {
+                    by_type.remove(&event_type);
+                }
+            }
+        });
     }
 
     Ok(JsValue::undefined())

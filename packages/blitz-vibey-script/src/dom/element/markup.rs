@@ -27,7 +27,7 @@ pub(super) fn get_style(this: &JsValue, _: &[JsValue], context: &mut Context) ->
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let proto = ctx.state.borrow().protos().style.clone();
-    let obj = JsObject::from_proto_and_data(Some(proto), crate::dom::NodeRef { node_id });
+    let obj = JsObject::from_proto_and_data(Some(proto), crate::dom::NodeRef::new(node_id));
     Ok(crate::dom::wrap_style_object(obj, context))
 }
 
