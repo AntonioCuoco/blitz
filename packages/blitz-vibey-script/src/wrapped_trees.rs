@@ -79,13 +79,15 @@ pub(crate) struct CollectionSchedule {
 }
 
 /// The bytes which a collection might free, estimated from the counters:
-/// detached nodes, and the pixels of every canvas (attached ones only add a
-/// steady amount, which the schedule's baseline absorbs)
+/// detached nodes, the pixels of every canvas and the WebAssembly memories
+/// (those still in use only add a steady amount, which the schedule's
+/// baseline absorbs)
 pub(crate) fn waiting_bytes_estimate(counts: &crate::MemoryCounts) -> usize {
     counts
         .detached_nodes
         .saturating_mul(BYTES_PER_DETACHED_NODE_ESTIMATE)
         .saturating_add(counts.canvas_pixel_bytes)
+        .saturating_add(counts.wasm_memory_bytes)
 }
 
 impl CollectionSchedule {
@@ -150,6 +152,8 @@ pub(crate) fn free_trees_script_no_longer_holds(ctx: &DomCtx) -> usize {
         wrapped_detached_groups(&doc, &ctx.state.borrow())
     };
     if groups.is_empty() {
+        // Still collect: WebAssembly stores are freed after a collection too
+        boa_gc::force_collect();
         return 0;
     }
     let weak_anchors = anchor_and_weaken(&mut ctx.state.borrow_mut(), groups);

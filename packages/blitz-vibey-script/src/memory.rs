@@ -29,10 +29,15 @@ pub struct MemoryCounts {
     pub canvases: usize,
     /// The bytes taken by the pixels of those canvases
     pub canvas_pixel_bytes: usize,
-    /// WebAssembly modules compiled on this thread
+    /// WebAssembly modules whose `WebAssembly.Module` is alive
     pub wasm_modules: usize,
-    /// WebAssembly memories created on this thread
+    /// WebAssembly stores alive: one per group of instances that live and die
+    /// together, plus the page's own
+    pub wasm_stores: usize,
+    /// WebAssembly memories alive
     pub wasm_memories: usize,
+    /// The bytes of those memories
+    pub wasm_memory_bytes: usize,
 }
 
 /// Count the nodes of `doc` and the per-node entries of `state`
@@ -56,8 +61,10 @@ pub(crate) fn count(doc: &BaseDocument, state: &RuntimeState) -> MemoryCounts {
         .count();
     counts.canvases = state.canvases.len();
     counts.canvas_pixel_bytes = state.canvases.pixel_bytes();
-    let (wasm_modules, wasm_memories) = crate::runtime::wasm::handle_counts();
-    counts.wasm_modules = wasm_modules;
-    counts.wasm_memories = wasm_memories;
+    let wasm = state.wasm.counts();
+    counts.wasm_modules = wasm.modules;
+    counts.wasm_stores = wasm.groups;
+    counts.wasm_memories = wasm.memories;
+    counts.wasm_memory_bytes = wasm.memory_bytes;
     counts
 }

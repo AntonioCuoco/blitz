@@ -105,6 +105,10 @@ pub(crate) struct RuntimeState {
     pub clock: ScriptClock,
     /// The pixels of `<canvas>` elements with a 2D context
     pub canvases: crate::runtime::canvas::Canvases,
+    /// The document's WebAssembly modules and stores (see
+    /// [`crate::runtime::wasm`]); shared, so that wasm calls never hold a
+    /// borrow of this state
+    pub wasm: Rc<crate::runtime::wasm::WasmPage>,
     /// The time origin for `performance.now()`
     pub time_origin: TimeOrigin,
     /// DOM mutations made since they were last processed, shared with the

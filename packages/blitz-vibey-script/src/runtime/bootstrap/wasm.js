@@ -38,10 +38,17 @@
         throw new TypeError(`WebAssembly.${what}(): Argument 0 must be a buffer source`);
     };
 
-    // Exported functions: one JS function per handle.
-    const funcs = new Map();
+    // Every wasm object belongs to a group (runtime/wasm/page.rs), freed when
+    // its hidden owner object is collected: each JS object of the group holds
+    // the owner, through this WeakMap.
+    const ownerOf = new WeakMap(); // object -> owner of its group
+    // Exported functions: one JS function per handle, cached per group so
+    // that the cache goes with the group.
+    const funcsOf = new WeakMap(); // owner -> Map(handle -> function)
     Object.defineProperty(globalThis, "__blitz_wasm_func", {
-        value(handle) {
+        value(handle, owner) {
+            let funcs = funcsOf.get(owner);
+            if (!funcs) funcsOf.set(owner, (funcs = new Map()));
             let fn = funcs.get(handle);
             if (fn) return fn;
             const arity = __blitz_wasm_func_arity(handle);
@@ -53,6 +60,7 @@
             Object.defineProperty(fn, "length", { value: arity });
             Object.defineProperty(fn, "__blitzWasmHandle", { value: handle });
             funcs.set(handle, fn);
+            ownerOf.set(fn, owner);
             return fn;
         },
         configurable: true,
@@ -66,10 +74,16 @@
         },
         configurable: true,
     });
-    const wrap = (Class, kind, handle) => {
+    const wrap = (Class, kind, handle, owner) => {
         const object = Object.create(Class.prototype);
         handleOf.set(object, { kind, handle });
+        ownerOf.set(object, owner);
         return object;
+    };
+    // `[handle, owner]` from a constructor's native: tie `object` to them
+    const adopt = (object, kind, [handle, owner]) => {
+        handleOf.set(object, { kind, handle });
+        ownerOf.set(object, owner);
     };
     const own = (object, kind, method) => {
         const entry = handleOf.get(object);
@@ -81,7 +95,7 @@
     class Module {
         constructor(bytes) {
             if (!new.target) throw new TypeError("WebAssembly.Module must be invoked with 'new'");
-            moduleHandle.set(this, guarded(() => __blitz_wasm_compile(toBuffer(bytes, "Module"))));
+            moduleHandle.set(this, guarded(() => __blitz_wasm_compile(toBuffer(bytes, "Module"), this)));
         }
         static imports(module) {
             return __blitz_wasm_module_imports(moduleOf(module)).map(([module, name, kind]) => ({ module, name, kind }));
@@ -117,11 +131,14 @@
                 return [moduleName, name, value];
             });
             const exports = Object.create(null);
-            for (const [name, kind, value] of guarded(() => __blitz_wasm_instantiate(handle, provided))) {
+            const [owner, rows] = guarded(() => __blitz_wasm_instantiate(handle, provided));
+            ownerOf.set(this, owner);
+            ownerOf.set(exports, owner);
+            for (const [name, kind, value] of rows) {
                 if (kind === "function") exports[name] = value;
-                else if (kind === "memory") exports[name] = wrap(Memory, "memory", value);
-                else if (kind === "table") exports[name] = wrap(Table, "table", value);
-                else exports[name] = wrap(Global, "global", value);
+                else if (kind === "memory") exports[name] = wrap(Memory, "memory", value, owner);
+                else if (kind === "table") exports[name] = wrap(Table, "table", value, owner);
+                else exports[name] = wrap(Global, "global", value, owner);
             }
             Object.defineProperty(this, "exports", { value: Object.freeze(exports), enumerable: true });
         }
@@ -134,7 +151,7 @@
             if (!Number.isInteger(initial) || initial < 0 || initial > 65536) throw new TypeError("WebAssembly.Memory(): Property 'initial' is required and must be a valid page count");
             const maximum = descriptor?.maximum === undefined ? -1 : Number(descriptor.maximum);
             if (maximum !== -1 && (!Number.isInteger(maximum) || maximum < initial)) throw new RangeError("WebAssembly.Memory(): Property 'maximum': value is below 'initial'");
-            handleOf.set(this, { kind: "memory", handle: __blitz_wasm_memory_new(initial, maximum) });
+            adopt(this, "memory", __blitz_wasm_memory_new(initial, maximum));
         }
         get buffer() { return __blitz_wasm_memory_buffer(own(this, "memory", "buffer")); }
         grow(delta) {
@@ -153,7 +170,7 @@
             if (!Number.isInteger(initial) || initial < 0) throw new TypeError("WebAssembly.Table(): Property 'initial' is required");
             const maximum = descriptor?.maximum === undefined ? -1 : Number(descriptor.maximum);
             const init = value === undefined ? null : value;
-            handleOf.set(this, { kind: "table", handle: __blitz_wasm_table_new(element, initial, maximum, init) });
+            adopt(this, "table", __blitz_wasm_table_new(element, initial, maximum, init));
         }
         get length() { return __blitz_wasm_table_info(own(this, "table", "length"))[0]; }
         get(index) { return __blitz_wasm_table_get(own(this, "table", "get"), Number(index)); }
@@ -166,7 +183,7 @@
             if (!new.target) throw new TypeError("WebAssembly.Global must be invoked with 'new'");
             const type = String(descriptor?.value);
             if (!["i32", "i64", "f32", "f64", "anyfunc", "funcref", "externref"].includes(type)) throw new TypeError("WebAssembly.Global(): Descriptor property 'value' must be a WebAssembly type");
-            handleOf.set(this, { kind: "global", handle: __blitz_wasm_global_new(type, Boolean(descriptor?.mutable), value) });
+            adopt(this, "global", __blitz_wasm_global_new(type, Boolean(descriptor?.mutable), value));
         }
         get value() { return __blitz_wasm_global_get(own(this, "global", "value")); }
         set value(v) { __blitz_wasm_global_set(own(this, "global", "value"), v); }

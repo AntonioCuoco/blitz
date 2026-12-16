@@ -359,6 +359,7 @@ impl ScriptDocument {
     pub fn free_detached_nodes(&mut self) -> usize {
         self.last_detached_sweep = Some(Instant::now());
         let freed = crate::detached::free_unreachable_detached_trees(&self.runtime.ctx);
+        self.free_dead_wasm_stores();
         let waiting_bytes = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
         self.collection_schedule.note_waiting_bytes(waiting_bytes);
         if self.collection_schedule.is_due(waiting_bytes, Instant::now()) {
@@ -369,10 +370,11 @@ impl ScriptDocument {
     }
 
     /// Collect the JavaScript heap now and free every detached tree that
-    /// nothing reaches, including those whose wrappers script dropped. Returns
-    /// how many nodes were freed. Costs a pause proportional to the JavaScript
-    /// heap: [`free_detached_nodes`](Self::free_detached_nodes) calls it only
-    /// when it is worth it.
+    /// nothing reaches, including those whose wrappers script dropped, and the
+    /// WebAssembly stores and modules script dropped. Returns how many nodes
+    /// were freed. Costs a pause proportional to the JavaScript heap:
+    /// [`free_detached_nodes`](Self::free_detached_nodes) calls it only when it
+    /// is worth it.
     pub fn collect_detached_nodes(&mut self) -> usize {
         let started_at = Instant::now();
         let waiting_before = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
@@ -381,6 +383,7 @@ impl ScriptDocument {
         let ctx = &self.runtime.ctx;
         let freed = crate::detached::free_unreachable_detached_trees(ctx)
             + crate::wrapped_trees::free_trees_script_no_longer_holds(ctx);
+        self.free_dead_wasm_stores();
         let waiting_bytes = crate::wrapped_trees::waiting_bytes_estimate(&self.memory_counts());
         self.collection_schedule.record(
             started_at,
@@ -389,6 +392,13 @@ impl ScriptDocument {
             waiting_bytes,
         );
         freed
+    }
+
+    /// Drop the WebAssembly stores and modules whose JavaScript objects were
+    /// collected (cheap: it only looks at weak handles)
+    fn free_dead_wasm_stores(&self) -> usize {
+        let wasm = self.runtime.ctx.state.borrow().wasm.clone();
+        wasm.free_dead()
     }
 
     /// What the page keeps in memory now: nodes (attached and detached),
