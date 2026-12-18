@@ -13,19 +13,20 @@
 //! run all their listeners first, because the script is below them.
 //!
 //! `MutationObserver`s are told in a microtask of their own, queued with the
-//! promise jobs (Iris B4, step 2): the first mutation after the last delivery
-//! queues it, so it runs after the jobs queued before that mutation and
-//! before those queued after it. The mutation itself only writes to the
-//! [`MutationLog`]; the job executor asks the log before queueing each job
-//! (see [`mutation_observer_microtask_source`]), and the checkpoint asks it
-//! once more before draining, for the mutations made after the last job.
+//! promise jobs (Iris B4, step 2): the first mutation that an observer is
+//! interested in queues it, so it runs after the jobs queued before that
+//! mutation and before those queued after it. The mutation itself only
+//! writes to the [`MutationLog`] (the DOM reports it with no context at
+//! hand); the job executor reads the log before queueing each job (see
+//! [`mutation_observer_microtask_source`]), and the checkpoint once more
+//! before draining, for the mutations made after the last job.
 
 use boa_engine::job::{Job, PromiseJob};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
 
 use super::events::report_js_error;
-use super::mutations::{MutationLog, process_mutations};
+use super::mutations::{MutationLog, flush_mutation_records};
 use crate::dom::dom_ctx;
 use crate::jobs::HostJobSource;
 use crate::state::DomCtx;
@@ -114,23 +115,36 @@ fn report_cut_job_chain(ctx: &DomCtx, context: &mut Context, description: &str) 
 
 /// What the job executor asks before queueing each job (see
 /// [`BudgetJobExecutor::set_host_job_source`](crate::jobs::BudgetJobExecutor::set_host_job_source)):
-/// the mutation observer microtask, if mutations are waiting and none is
-/// queued for them (the HTML standard's "queue a mutation observer
-/// microtask").
+/// the records of the mutations made since the last job go to the observers
+/// interested in them, and if any got one and the mutation observer
+/// microtask is not queued yet, that microtask (the HTML standard's "queue a
+/// mutation record" and "queue a mutation observer microtask", done late but
+/// before anything else is queued, so in the same order).
 pub(crate) fn mutation_observer_microtask_source(mutation_log: MutationLog) -> HostJobSource {
-    Box::new(move || {
-        mutation_log
-            .claim_observer_microtask()
+    Box::new(move |context| {
+        if mutation_log.is_empty() {
+            return None;
+        }
+        let ctx = dom_ctx(context).ok()?;
+        let observers_got_records = flush_mutation_records(&ctx, context);
+        (observers_got_records && mutation_log.mark_observer_microtask_queued())
             .then(|| Job::PromiseJob(PromiseJob::new(run_mutation_observer_microtask)))
     })
 }
 
-/// The mutation observer microtask: deliver the records to the observers.
-/// It never fails, because a failed job makes Boa drop every job queued
-/// after it; errors of the observers are reported by [`process_mutations`].
+/// The mutation observer microtask: the records of the mutations made since
+/// it was queued go to their observers too, then every observer with records
+/// is called. It never fails, because a failed job makes Boa drop every job
+/// queued after it; errors of the observers are reported here.
 fn run_mutation_observer_microtask(context: &mut Context) -> JsResult<JsValue> {
-    if let Ok(ctx) = dom_ctx(context) {
-        process_mutations(&ctx, context);
+    let Ok(ctx) = dom_ctx(context) else {
+        return Ok(JsValue::undefined());
+    };
+    flush_mutation_records(&ctx, context);
+    // Records made by the observers' callbacks need a new microtask
+    ctx.state.borrow().mutation_log.forget_observer_microtask();
+    if let Err(error) = crate::dom::call_js_helper("__blitz_notify_mutation_observers", &[], context) {
+        report_js_error(&ctx, context, "MutationObserver", &error);
     }
     Ok(JsValue::undefined())
 }

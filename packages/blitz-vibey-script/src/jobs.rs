@@ -65,7 +65,7 @@ pub(crate) struct BudgetJobExecutor {
 
 /// A job the host has waiting, if any (see
 /// [`BudgetJobExecutor::set_host_job_source`]).
-pub(crate) type HostJobSource = Box<dyn Fn() -> Option<Job>>;
+pub(crate) type HostJobSource = Box<dyn Fn(&mut Context) -> Option<Job>>;
 
 impl BudgetJobExecutor {
     pub(crate) fn new() -> Self {
@@ -89,7 +89,9 @@ impl BudgetJobExecutor {
     /// Queue the host's waiting job, if it has one (see
     /// [`Self::set_host_job_source`]).
     pub(crate) fn queue_host_job(&self, context: &mut Context) {
-        let job = self.host_job_source.borrow().as_ref().and_then(|source| source());
+        // The source may run JavaScript, which may queue jobs and so come
+        // back here: the borrow is shared, so that is allowed
+        let job = self.host_job_source.borrow().as_ref().and_then(|source| source(context));
         if let Some(job) = job {
             self.count_queued_job(context);
             self.inner.clone().enqueue_job(job, context);

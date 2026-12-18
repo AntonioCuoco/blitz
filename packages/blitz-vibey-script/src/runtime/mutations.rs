@@ -4,10 +4,10 @@
 //! The document's mutator already reports every mutation to nodes in the
 //! document to its devtools provider. A [`MutationTap`] is installed as that
 //! provider (forwarding to any provider set before it) and buffers the records
-//! in a [`MutationLog`]. The log is drained by the mutation observer
-//! microtask, which is queued with the promise jobs at the first mutation
-//! after the last one ran (see [`crate::runtime::event_loop`]), and which
-//! calls [`process_mutations`].
+//! in a [`MutationLog`]. Before the next microtask is queued, and at each
+//! checkpoint, [`flush_mutation_records`] passes the records to the observers
+//! interested in them; if any got one, the mutation observer microtask is
+//! queued, which calls them (see [`crate::runtime::event_loop`]).
 //!
 //! Limitations: records carry no `oldValue`, and mutations inside subtrees
 //! which are not in the document are not observed.
@@ -60,27 +60,19 @@ impl MutationLog {
         }
     }
 
-    /// Take the buffered records, for the mutation observer microtask: from
-    /// now on a new mutation needs a new microtask.
     fn take(&self) -> Vec<(u64, MutationRecord)> {
-        let mut buffer = self.0.lock().unwrap();
-        buffer.observer_microtask_queued = false;
-        std::mem::take(&mut buffer.records)
+        std::mem::take(&mut self.0.lock().unwrap().records)
     }
 
-    /// Whether records are waiting with no mutation observer microtask queued
-    /// for them. If so, the caller queues one: it counts as queued from now.
-    pub(crate) fn claim_observer_microtask(&self) -> bool {
-        let mut buffer = self.0.lock().unwrap();
-        let needed = !buffer.records.is_empty() && !buffer.observer_microtask_queued;
-        if needed {
-            buffer.observer_microtask_queued = true;
-        }
-        needed
+    /// Mark the mutation observer microtask as queued. Returns `false` if it
+    /// already was, and then the caller must not queue another.
+    pub(crate) fn mark_observer_microtask_queued(&self) -> bool {
+        !std::mem::replace(&mut self.0.lock().unwrap().observer_microtask_queued, true)
     }
 
-    /// The job queue was emptied (drained, or dropped when a drain was cut
-    /// short), so no mutation observer microtask is queued any more.
+    /// The mutation observer microtask is running, or the job queue was
+    /// emptied (drained, or dropped when a drain was cut short): a new
+    /// record needs a new microtask.
     pub(crate) fn forget_observer_microtask(&self) {
         self.0.lock().unwrap().observer_microtask_queued = false;
     }
@@ -220,14 +212,15 @@ pub(crate) fn has_parent(
 }
 
 /// Process the mutations made since the last call: queue `load` events for
-/// inserted `<link>` elements, queue inserted `<script>`s, and pass the
-/// records to the bootstrap's `MutationObserver` implementation
-/// (`__blitz_deliver_mutations`). The body of the mutation observer
+/// inserted `<link>` elements, queue inserted `<script>`s, and queue the
+/// records with the `MutationObserver`s interested in them
+/// (`__blitz_queue_mutation_records` in the bootstrap). Returns `true` if
+/// any observer got a record: it must then be told in the mutation observer
 /// microtask.
-pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) {
+pub(crate) fn flush_mutation_records(ctx: &DomCtx, context: &mut Context) -> bool {
     let records = ctx.state.borrow().mutation_log.take();
     if records.is_empty() {
-        return;
+        return false;
     }
     // Layout observers' targets may have moved or resized
     ctx.state.borrow_mut().rendering.layout_dirty = true;
@@ -241,7 +234,7 @@ pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) {
         .collect();
     crate::runtime::scripts::queue_inserted_scripts(ctx, &inserted);
     if !ctx.state.borrow().deliver_mutations {
-        return;
+        return false;
     }
 
     let raw: Vec<JsValue> = records
@@ -249,17 +242,34 @@ pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) {
         .filter_map(|(seq, record)| raw_record(ctx, *seq, record, context))
         .collect();
     if raw.is_empty() {
-        return;
+        return false;
     }
     let raw = JsArray::from_iter(raw, context);
-    if let Err(error) =
-        crate::dom::call_js_helper("__blitz_deliver_mutations", &[raw.into()], context)
-    {
-        report_js_error(ctx, context, "MutationObserver", &error);
+    match crate::dom::call_js_helper("__blitz_queue_mutation_records", &[raw.into()], context) {
+        Ok(queued) => queued.to_boolean(),
+        Err(error) => {
+            report_js_error(ctx, context, "MutationObserver", &error);
+            false
+        }
     }
 }
 
-/// A mutation record as passed to `__blitz_deliver_mutations`:
+/// `__blitz_flush_mutation_records()`: called by
+/// `MutationObserver.takeRecords`, which must see the records of every
+/// mutation made so far. Queues the mutation observer microtask too, if the
+/// records need it: nothing was queued since they were made, so it takes the
+/// place the standard gives it.
+pub(crate) fn flush_records_for_take(
+    _: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    ctx.jobs.queue_host_job(context);
+    Ok(JsValue::undefined())
+}
+
+/// A mutation record as passed to `__blitz_queue_mutation_records`:
 /// `[seq, type, target, node, attributeName, previousSibling, removed]`.
 /// Returns `None` for records about nodes which no longer exist and which
 /// script never saw (no observer can tell them apart).

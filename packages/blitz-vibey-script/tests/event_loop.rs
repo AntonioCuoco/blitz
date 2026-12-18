@@ -396,3 +396,51 @@ fn mutations_without_observers_change_nothing_in_the_order() {
     );
     assert_eq!(log, "promise 1,microtask 2");
 }
+
+#[test]
+fn a_mutation_no_observer_wants_queues_nothing() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.createElement('div');
+         document.body.append(node);
+         new MutationObserver(() => log.push('observer')).observe(node, { attributes: true });
+         Promise.resolve().then(() => log.push('promise 1'));
+         node.setAttribute('data-a', '1');
+         queueMicrotask(() => log.push('microtask 2'));",
+    );
+    assert_eq!(log, "promise 1,observer,microtask 2");
+}
+
+#[test]
+fn take_records_sees_the_mutations_made_so_far() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         const observer = new MutationObserver(() => log.push('observer'));
+         observer.observe(node, { attributes: true });
+         node.setAttribute('data-a', '1');
+         node.setAttribute('data-b', '2');
+         const records = observer.takeRecords();
+         log.push(records.length + ' ' + records.map((r) => r.attributeName).join(' '));
+         Promise.resolve().then(() => log.push('promise'));",
+    );
+    // The records were taken, so the observer has nothing left to hear
+    assert_eq!(log, "2 data-a data-b,promise");
+}
+
+#[test]
+fn records_made_by_one_observer_reach_the_next_in_the_same_microtask() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const outer = document.getElementById('outer');
+         const btn = document.getElementById('btn');
+         new MutationObserver(() => { log.push('first'); btn.setAttribute('data-b', '1'); }).observe(outer, { attributes: true });
+         new MutationObserver((records) => log.push('second with ' + records.map((r) => r.attributeName).join(' '))).observe(btn, { attributes: true });
+         outer.setAttribute('data-a', '1');
+         btn.setAttribute('data-a', '1');",
+    );
+    assert_eq!(log, "first,second with data-a data-b");
+}

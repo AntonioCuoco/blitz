@@ -247,6 +247,12 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     );
     register_global_fn(
         context,
+        "__blitz_flush_mutation_records",
+        0,
+        super::mutations::flush_records_for_take,
+    );
+    register_global_fn(
+        context,
         "__blitz_wrapped_ancestors",
         1,
         super::mutations::wrapped_ancestors,

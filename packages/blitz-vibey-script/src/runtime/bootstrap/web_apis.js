@@ -248,9 +248,9 @@
     }
 
     // `MutationObserver`. Rust buffers the document's mutations and passes
-    // them to `__blitz_deliver_mutations` in the mutation observer microtask,
-    // queued with the promise jobs at the first mutation (see
-    // runtime/event_loop.rs), as
+    // them to `__blitz_queue_mutation_records` before the next microtask is
+    // queued (see runtime/event_loop.rs), which is when the standard's order
+    // can first tell the difference, as
     // `[seq, type, target, node, attributeName, previousSibling, removed]`
     // arrays. Records have no `oldValue`.
     //
@@ -360,6 +360,9 @@
                 this.#queue = [];
             }
             takeRecords() {
+                // The records of the mutations made since the last microtask
+                // was queued are still in Rust
+                __blitz_flush_mutation_records();
                 const records = this.#queue;
                 this.#queue = [];
                 return records;
@@ -401,22 +404,41 @@
         delete MutationObserver.notify;
         globalThis.MutationObserver = MutationObserver;
         globalThis.WebKitMutationObserver = MutationObserver;
-        globalThis.__blitz_deliver_mutations = function (records) {
-            // Observers in the order they first got a record (the standard's
-            // "pending mutation observers")
-            const notified = new Set();
-            const formerParents = new Map();
+        // Observers in the order they first got a record (the standard's
+        // "pending mutation observers")
+        let pendingObservers = new Set();
+        // Removed nodes and their former parents, until the observers are
+        // told (the standard's transient registered observers). Bounded, for
+        // pages that remove many nodes that no observer looks at.
+        let formerParents = new Map();
+        const MAX_FORMER_PARENTS = 1000;
+        // Queue the records with the observers interested in them, as the
+        // standard does at the time of the mutation. Returns whether any
+        // observer got one: then the mutation observer microtask is queued.
+        globalThis.__blitz_queue_mutation_records = function (records) {
+            if (formerParents.size > MAX_FORMER_PARENTS && pendingObservers.size === 0) {
+                formerParents = new Map();
+            }
             for (const [, type, target, node, , , removed] of records) {
                 if (type === "childList" && removed && !formerParents.has(node)) {
                     formerParents.set(node, target);
                 }
             }
+            let queued = false;
             for (const raw of records) {
                 for (const observer of interestedObservers(raw, formerParents)) {
                     enqueue(observer, raw);
-                    notified.add(observer);
+                    pendingObservers.add(observer);
+                    queued = true;
                 }
             }
+            return queued;
+        };
+        // The mutation observer microtask: call the pending observers.
+        globalThis.__blitz_notify_mutation_observers = function () {
+            const notified = pendingObservers;
+            pendingObservers = new Set();
+            formerParents = new Map();
             for (const observer of notified) notify(observer);
         };
     }
