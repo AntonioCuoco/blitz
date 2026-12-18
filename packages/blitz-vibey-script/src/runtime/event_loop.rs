@@ -56,17 +56,37 @@ pub(crate) fn call_from_engine(
     args: &[JsValue],
     description: &str,
 ) -> Option<JsValue> {
-    let result = match callback.call(this, args, context) {
+    let result = call_reporting_errors(ctx, context, callback, this, args, description);
+    clean_up_after_running_script(ctx, context, description);
+    result
+}
+
+/// Call `callback`, reporting an exception it throws. Returns the callback's
+/// result, or `None` if it threw. The first half of [`call_from_engine`], for
+/// callers which have something to do between the call and the checkpoint.
+pub(crate) fn call_reporting_errors(
+    ctx: &DomCtx,
+    context: &mut Context,
+    callback: &JsObject,
+    this: &JsValue,
+    args: &[JsValue],
+    description: &str,
+) -> Option<JsValue> {
+    match callback.call(this, args, context) {
         Ok(value) => Some(value),
         Err(error) => {
             report_js_error(ctx, context, description, &error);
             None
         }
-    };
+    }
+}
+
+/// The HTML standard's "clean up after running script": once no script is
+/// running, perform a microtask checkpoint.
+pub(crate) fn clean_up_after_running_script(ctx: &DomCtx, context: &mut Context, description: &str) {
     if !javascript_is_running(context) {
         perform_microtask_checkpoint(ctx, context, description);
     }
-    result
 }
 
 /// The HTML standard's microtask checkpoint: run the microtasks (promise
