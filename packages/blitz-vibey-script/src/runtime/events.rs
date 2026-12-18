@@ -6,6 +6,7 @@ use boa_engine::object::JsObject;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, js_string};
 
 use super::ScriptRuntime;
+use super::event_loop::call_from_engine;
 use crate::dom::event::{EventRef, create_event, create_event_at, create_event_for_dom_event};
 use crate::dom::{dom_ctx, js_str, node_wrapper};
 use crate::state::{DomCtx, Listener};
@@ -74,12 +75,14 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     crate::dom::define_value(&event_obj, "error", error_value.clone(), context);
 
     for listener in listeners {
-        if let Err(error) = listener
-            .callback
-            .call(&global, &[event_obj.clone().into()], context)
-        {
-            report_js_error(ctx, context, "error event listener", &error);
-        }
+        call_from_engine(
+            ctx,
+            context,
+            &listener.callback,
+            &global,
+            &[event_obj.clone().into()],
+            "error event listener",
+        );
     }
     // `window.onerror(message, source, lineno, colno, error)`
     if let Some(handler) = onerror {
@@ -90,9 +93,7 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
             JsValue::from(0),
             error_value,
         ];
-        if let Err(error) = handler.call(&global, &args, context) {
-            report_js_error(ctx, context, "error event listener", &error);
-        }
+        call_from_engine(ctx, context, &handler, &global, &args, "error event listener");
     }
 }
 
@@ -181,7 +182,7 @@ impl ScriptRuntime {
         }
 
         if any_called {
-            self.run_jobs("event microtasks");
+            self.perform_microtask_checkpoint("event microtasks");
         }
 
         any_called
@@ -278,7 +279,7 @@ impl ScriptRuntime {
             );
         }
         if ran {
-            self.run_jobs("link load event");
+            self.perform_microtask_checkpoint("link load event");
         }
         ran
     }
@@ -295,7 +296,7 @@ impl ScriptRuntime {
             &mut event_state,
         );
         if ran {
-            self.run_jobs("event microtasks");
+            self.perform_microtask_checkpoint("event microtasks");
         }
         ran
     }
@@ -324,13 +325,14 @@ impl ScriptRuntime {
         let mut any_called = false;
         for listener in listeners {
             any_called = true;
-            if let Err(error) =
-                listener
-                    .callback
-                    .call(&global, &[event_obj.clone().into()], context)
-            {
-                report_js_error(&ctx, context, "event listener", &error);
-            }
+            call_from_engine(
+                &ctx,
+                context,
+                &listener.callback,
+                &global,
+                &[event_obj.clone().into()],
+                "event listener",
+            );
         }
 
         // `window.onload = ...` style handler
@@ -339,15 +341,20 @@ impl ScriptRuntime {
             if let Some(handler) = handler.as_object() {
                 if handler.is_callable() {
                     any_called = true;
-                    if let Err(error) = handler.call(&global, &[event_obj.into()], context) {
-                        report_js_error(&ctx, context, "event listener", &error);
-                    }
+                    call_from_engine(
+                        &ctx,
+                        context,
+                        &handler,
+                        &global,
+                        &[event_obj.into()],
+                        "event listener",
+                    );
                 }
             }
         }
 
         if any_called {
-            self.run_jobs("event microtasks");
+            self.perform_microtask_checkpoint("event microtasks");
         }
         any_called
     }
@@ -473,10 +480,16 @@ pub(crate) fn dispatch_along_chain(
 
         for callback in callbacks {
             any_called = true;
-            if let Err(error) = callback.call(&current_target, &[event_obj.clone().into()], context)
-            {
-                report_js_error(ctx, context, "event listener", &error);
-            }
+            // From the engine (a user click), the microtasks of each listener
+            // run before the next one; from script (`el.click()`), after all
+            call_from_engine(
+                ctx,
+                context,
+                &callback,
+                &current_target,
+                &[event_obj.clone().into()],
+                "event listener",
+            );
             if event_flag(event_obj, |event| event.stopped_immediate.get()) {
                 break 'chain;
             }
@@ -540,9 +553,14 @@ fn call_window_listeners(
         .map(|listener| listener.callback.clone())
         .chain(handler);
     for callback in callbacks {
-        if let Err(error) = callback.call(&global, &[event_obj.clone().into()], context) {
-            report_js_error(ctx, context, "event listener", &error);
-        }
+        call_from_engine(
+            ctx,
+            context,
+            &callback,
+            &global,
+            &[event_obj.clone().into()],
+            "event listener",
+        );
         if event_flag(event_obj, |event| event.stopped_immediate.get()) {
             break;
         }

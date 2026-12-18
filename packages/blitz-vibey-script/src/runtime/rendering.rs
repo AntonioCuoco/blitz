@@ -95,7 +95,7 @@ impl ScriptRuntime {
             }
         }
         if ran {
-            self.run_jobs("rendering update");
+            self.perform_microtask_checkpoint("rendering update");
         }
         ran
     }

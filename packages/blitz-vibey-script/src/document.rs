@@ -640,7 +640,7 @@ impl Document for ScriptDocument {
         // Deliver mutations made outside of script (e.g. by the embedder) to
         // `MutationObserver`s
         if !self.runtime.ctx.state.borrow().mutation_log.is_empty() {
-            self.runtime.run_jobs("mutation observers");
+            self.runtime.perform_microtask_checkpoint("mutation observers");
         }
 
         // `matchMedia` changes, `IntersectionObserver` and `ResizeObserver`

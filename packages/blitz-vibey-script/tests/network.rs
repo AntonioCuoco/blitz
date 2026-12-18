@@ -560,3 +560,33 @@ fn synchronous_xhr_supports_every_method_with_cors() {
     assert!(methods.contains(&"OPTIONS https://api.other.com/x".to_string()), "{methods:?}");
     assert_eq!(doc.take_console_messages().iter().filter(|m| m.text.contains("CORS policy")).count(), 1);
 }
+
+#[test]
+fn the_microtasks_of_one_response_run_before_the_next_response() {
+    // Iris B4, step 1: each response is a task of its own
+    let network = TestNetwork::new(|_| None);
+    let mut doc = doc_with(&network);
+    doc.eval(
+        "const send = (v) => __blitz_send_message(String(v));
+         for (const name of ['a', 'b']) {
+             fetch('/' + name).then(() => {
+                 send(name);
+                 Promise.resolve().then(() => send(name + ' microtask'));
+             });
+         }",
+    );
+    let start = Instant::now();
+    while network.held.lock().unwrap().len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(5), "the requests never arrived");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Both responses arrive before the next poll, which delivers them together
+    let url = Url::parse("https://example.com/").unwrap();
+    network.release(Ok(response(&url, 200, &[], "")));
+    settle(&mut doc);
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    let messages = doc.take_messages();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert_eq!(messages[1], format!("{} microtask", messages[0]), "{messages:?}");
+    assert_eq!(messages[3], format!("{} microtask", messages[2]), "{messages:?}");
+}

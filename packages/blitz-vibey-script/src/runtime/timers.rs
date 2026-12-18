@@ -5,7 +5,8 @@ use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
 
-use super::{ScriptRuntime, events::report_js_error};
+use super::ScriptRuntime;
+use super::event_loop::call_from_engine;
 use crate::dom::dom_ctx;
 
 impl ScriptRuntime {
@@ -33,16 +34,20 @@ impl ScriptRuntime {
         if due.is_empty() {
             return false;
         }
+        // Each timer is a task of its own: its microtasks run before the
+        // next timer (the checkpoint inside `call_from_engine`)
         for timer in due {
-            if let Err(error) =
-                timer
-                    .callback
-                    .call(&JsValue::undefined(), &timer.args, &mut self.context)
-            {
-                report_js_error(&self.ctx, &mut self.context, "timer callback", &error);
-            }
+            call_from_engine(
+                &self.ctx,
+                &mut self.context,
+                &timer.callback,
+                &JsValue::undefined(),
+                &timer.args,
+                "timer callback",
+            );
         }
-        self.run_jobs("timer microtasks");
+        // The `<script>`s the timers inserted (see `runtime/scripts.rs`)
+        self.perform_microtask_checkpoint("timer microtasks");
         true
     }
 }

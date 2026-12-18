@@ -5,7 +5,7 @@
 //! document to its devtools provider. A [`MutationTap`] is installed as that
 //! provider (forwarding to any provider set before it) and buffers the records
 //! in a [`MutationLog`]. The runtime drains the log after each microtask
-//! checkpoint (see [`ScriptRuntime::process_mutations`]).
+//! checkpoint (see [`process_mutations`]).
 //!
 //! Limitations: records carry no `oldValue`, and mutations inside subtrees
 //! which are not in the document are not observed.
@@ -20,7 +20,6 @@ use blitz_traits::devtools::{
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsResult, JsValue};
 
-use super::ScriptRuntime;
 use super::events::report_js_error;
 use crate::dom::{dom_ctx, js_str, node_or_null, node_wrapper};
 use crate::state::DomCtx;
@@ -194,50 +193,46 @@ pub(crate) fn has_parent(
     Ok(JsValue::from(has_parent))
 }
 
-impl ScriptRuntime {
-    /// Process the mutations made since the last call: queue `load` events for
-    /// inserted `<link>` elements, and pass the records to the bootstrap's
-    /// `MutationObserver` implementation (`__blitz_deliver_mutations`).
-    ///
-    /// Returns `true` if records were delivered to JavaScript (whose callbacks
-    /// may have queued microtasks or made further mutations).
-    pub(crate) fn process_mutations(&mut self) -> bool {
-        let records = self.ctx.state.borrow().mutation_log.take();
-        if records.is_empty() {
-            return false;
-        }
-        // Layout observers' targets may have moved or resized
-        self.ctx.state.borrow_mut().rendering.layout_dirty = true;
-        queue_link_loads(&self.ctx, &records);
-        let inserted: Vec<NodeId> = records
-            .iter()
-            .filter_map(|(_, record)| match record {
-                MutationRecord::NodeInserted(NodeInserted { node_id, .. }) => Some(*node_id),
-                _ => None,
-            })
-            .collect();
-        crate::runtime::scripts::queue_inserted_scripts(&self.ctx, &inserted);
-        if !self.ctx.state.borrow().deliver_mutations {
-            return false;
-        }
-
-        let ctx = self.ctx.clone();
-        let context = &mut self.context;
-        let raw: Vec<JsValue> = records
-            .iter()
-            .filter_map(|(seq, record)| raw_record(&ctx, *seq, record, context))
-            .collect();
-        if raw.is_empty() {
-            return false;
-        }
-        let raw = JsArray::from_iter(raw, context);
-        if let Err(error) =
-            crate::dom::call_js_helper("__blitz_deliver_mutations", &[raw.into()], context)
-        {
-            report_js_error(&ctx, context, "MutationObserver", &error);
-        }
-        true
+/// Process the mutations made since the last call: queue `load` events for
+/// inserted `<link>` elements, and pass the records to the bootstrap's
+/// `MutationObserver` implementation (`__blitz_deliver_mutations`).
+///
+/// Returns `true` if records were delivered to JavaScript (whose callbacks
+/// may have queued microtasks or made further mutations).
+pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) -> bool {
+    let records = ctx.state.borrow().mutation_log.take();
+    if records.is_empty() {
+        return false;
     }
+    // Layout observers' targets may have moved or resized
+    ctx.state.borrow_mut().rendering.layout_dirty = true;
+    queue_link_loads(ctx, &records);
+    let inserted: Vec<NodeId> = records
+        .iter()
+        .filter_map(|(_, record)| match record {
+            MutationRecord::NodeInserted(NodeInserted { node_id, .. }) => Some(*node_id),
+            _ => None,
+        })
+        .collect();
+    crate::runtime::scripts::queue_inserted_scripts(ctx, &inserted);
+    if !ctx.state.borrow().deliver_mutations {
+        return false;
+    }
+
+    let raw: Vec<JsValue> = records
+        .iter()
+        .filter_map(|(seq, record)| raw_record(ctx, *seq, record, context))
+        .collect();
+    if raw.is_empty() {
+        return false;
+    }
+    let raw = JsArray::from_iter(raw, context);
+    if let Err(error) =
+        crate::dom::call_js_helper("__blitz_deliver_mutations", &[raw.into()], context)
+    {
+        report_js_error(ctx, context, "MutationObserver", &error);
+    }
+    true
 }
 
 /// A mutation record as passed to `__blitz_deliver_mutations`:

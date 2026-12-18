@@ -182,7 +182,7 @@ impl ScriptRuntime {
         // and panics ("`then` cannot fail for a native `JsPromise`") when the
         // page has replaced `Promise` (polyfills such as core-js do).
         let loaded = module.load(&mut self.context);
-        self.run_jobs(&description);
+        self.perform_microtask_checkpoint(&description);
         match loaded.state() {
             PromiseState::Fulfilled(_) => {}
             PromiseState::Rejected(reason) => {
@@ -206,7 +206,7 @@ impl ScriptRuntime {
                 return;
             }
         };
-        self.run_jobs(&description);
+        self.perform_microtask_checkpoint(&description);
         if let PromiseState::Rejected(reason) = promise.state() {
             report_js_error(
                 &self.ctx,

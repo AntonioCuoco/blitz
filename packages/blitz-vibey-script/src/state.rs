@@ -149,6 +149,10 @@ pub(crate) struct RuntimeState {
     /// exception, so that exceptions thrown by `error` handlers themselves are
     /// only recorded and not re-dispatched
     pub dispatching_error_event: bool,
+    /// Set while a microtask checkpoint runs, so that a callback inside it
+    /// cannot start another one (the HTML standard's "performing a microtask
+    /// checkpoint" flag)
+    pub performing_microtask_checkpoint: bool,
     /// The document base URL, against which `fetch()` URLs are resolved
     pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
@@ -232,10 +236,15 @@ pub(crate) struct DomCtx {
     pub doc: Rc<RefCell<BaseDocument>>,
     #[unsafe_ignore_trace]
     pub state: Rc<RefCell<RuntimeState>>,
+    /// The job queue, with its drain budget, so that a microtask checkpoint
+    /// can run from anywhere the context is (see
+    /// [`perform_microtask_checkpoint`](crate::runtime::event_loop::perform_microtask_checkpoint))
+    #[unsafe_ignore_trace]
+    pub jobs: Rc<crate::jobs::BudgetJobExecutor>,
 }
 
 impl DomCtx {
-    pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
+    pub fn new(doc: Rc<RefCell<BaseDocument>>, jobs: Rc<crate::jobs::BudgetJobExecutor>) -> Self {
         // Start the script clock at the document's frame time, so that timers and `Date`
         // run on the same timeline as the document's animations
         let state = RuntimeState {
@@ -245,6 +254,7 @@ impl DomCtx {
         Self {
             doc,
             state: Rc::new(RefCell::new(state)),
+            jobs,
         }
     }
 }

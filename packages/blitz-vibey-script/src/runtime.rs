@@ -23,6 +23,7 @@ pub(crate) mod canvas;
 mod compression;
 pub(crate) mod wasm;
 mod css;
+pub(crate) mod event_loop;
 mod events;
 mod fetch;
 mod modules;
@@ -75,8 +76,6 @@ pub(crate) struct ScriptRuntime {
     pub context: Context,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
-    /// The job queue, with its drain budget (see [`crate::jobs`])
-    jobs: Rc<crate::jobs::BudgetJobExecutor>,
 }
 
 impl ScriptRuntime {
@@ -89,7 +88,9 @@ impl ScriptRuntime {
             Rc::clone(&fetcher),
             base_url.cloned(),
         ));
-        let ctx = DomCtx::new(doc);
+        // The job queue, with its drain budget (see [`crate::jobs`])
+        let jobs = Rc::new(crate::jobs::BudgetJobExecutor::new());
+        let ctx = DomCtx::new(doc, jobs.clone());
         {
             let mut state = ctx.state.borrow_mut();
             state.base_url = base_url.cloned();
@@ -98,7 +99,6 @@ impl ScriptRuntime {
         // Share the runtime's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
         let clock = ctx.state.borrow().clock.clone();
-        let jobs = Rc::new(crate::jobs::BudgetJobExecutor::new());
         let mut context = Context::builder()
             .job_executor(jobs.clone())
             .host_hooks(Rc::new(crate::limits::PageHooks))
@@ -141,7 +141,6 @@ impl ScriptRuntime {
             context,
             ctx,
             module_loader,
-            jobs,
         };
 
         // Install JavaScript APIs after the native bindings.
@@ -155,7 +154,7 @@ impl ScriptRuntime {
     /// then drain the microtask queue.
     pub fn eval(&mut self, code: &str, description: &str) {
         self.eval_internal(code, description);
-        self.run_jobs(description);
+        self.perform_microtask_checkpoint(description);
     }
 
     /// Evaluate code and return its completion value formatted for display (or
@@ -171,7 +170,7 @@ impl ScriptRuntime {
                 Err(_) => error.to_string(),
             }),
         };
-        self.run_jobs("<console>");
+        self.perform_microtask_checkpoint("<console>");
         result
     }
 
@@ -194,39 +193,21 @@ impl ScriptRuntime {
         }
     }
 
-    /// Run pending promise jobs (microtasks), then process the DOM mutations
-    /// they made (see [`process_mutations`](Self::process_mutations)).
-    /// `MutationObserver` callbacks may queue further microtasks and make
-    /// further mutations, so this alternates until both settle (bounded, so
-    /// that observers which keep mutating what they observe cannot hang).
-    pub fn run_jobs(&mut self, description: &str) {
-        const MAX_ROUNDS: usize = 64;
-        for _ in 0..MAX_ROUNDS {
-            if let Err(error) = self.context.run_jobs() {
-                report_js_error(&self.ctx, &mut self.context, description, &error);
-            }
-            if let Some(tripped) = self.jobs.take_tripped() {
-                let mut message = format!(
-                    "promise callbacks kept queueing more promise callbacks for too long: the pending ones were dropped ({} queued)",
-                    tripped.queued
-                );
-                if !tripped.queued_from.is_empty() {
-                    message.push_str("; last queued by ");
-                    message.push_str(&tripped.queued_from);
-                }
-                let error = boa_engine::JsError::from_opaque(boa_engine::JsValue::from(
-                    boa_engine::JsString::from(message),
-                ));
-                report_js_error(&self.ctx, &mut self.context, description, &error);
-            }
-            let observed = self.process_mutations();
-            // Scripts inserted by the task that just ran (see runtime/scripts.rs)
-            let scripts = self.run_pending_scripts();
-            if !observed && !scripts {
+    /// A microtask checkpoint (see
+    /// [`event_loop::perform_microtask_checkpoint`]), then the `<script>`s
+    /// that the task inserted (see `runtime/scripts.rs`), which may queue
+    /// further microtasks. Bounded, like the checkpoint itself.
+    ///
+    /// Inserted external scripts run here only until they become tasks of
+    /// their own (Iris B4, step 5).
+    pub fn perform_microtask_checkpoint(&mut self, description: &str) {
+        const MAX_SCRIPT_ROUNDS: usize = 64;
+        for _ in 0..MAX_SCRIPT_ROUNDS {
+            event_loop::perform_microtask_checkpoint(&self.ctx, &mut self.context, description);
+            if !self.run_pending_scripts() {
                 break;
             }
         }
-        self.clear_kept_objects();
     }
 
     /// Let go of the objects `WeakRef.prototype.deref()` kept alive, as at the

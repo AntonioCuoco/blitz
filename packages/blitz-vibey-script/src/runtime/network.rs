@@ -6,6 +6,7 @@ use boa_engine::object::builtins::{AlignedVec, JsArray, JsArrayBuffer};
 use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
 use url::Url;
 
+use super::event_loop::call_from_engine;
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
 use crate::fetch::document_may_load;
@@ -44,13 +45,20 @@ impl ScriptRuntime {
             else {
                 continue;
             };
-            if let Err(error) = complete.call(&JsValue::undefined(), &args, &mut self.context) {
-                report_js_error(&self.ctx, &mut self.context, "network response", &error);
-            }
+            // Each response is a task of its own: its promise reactions run
+            // before the next response is delivered
+            call_from_engine(
+                &self.ctx,
+                &mut self.context,
+                &complete,
+                &JsValue::undefined(),
+                &args,
+                "network response",
+            );
             ran = true;
         }
         if ran {
-            self.run_jobs("network microtasks");
+            self.perform_microtask_checkpoint("network microtasks");
         }
         ran
     }

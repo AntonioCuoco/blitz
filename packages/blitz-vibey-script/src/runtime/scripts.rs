@@ -8,7 +8,7 @@
 //! Manager, jQuery's `getScript`, JSONP.
 //!
 //! Inserted scripts run right after the task that inserted them (at the next
-//! microtask checkpoint, see [`ScriptRuntime::run_jobs`]), not synchronously
+//! microtask checkpoint, see [`ScriptRuntime::perform_microtask_checkpoint`]), not synchronously
 //! inside `appendChild`; external ones are fetched through the document's
 //! [`ScriptFetcher`](crate::ScriptFetcher) and get a `load` or `error` event.
 
