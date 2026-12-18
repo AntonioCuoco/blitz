@@ -11,16 +11,29 @@
 //! user click runs the microtasks of the first listener before the second
 //! listener. Events dispatched by script (`el.click()`, `dispatchEvent`) still
 //! run all their listeners first, because the script is below them.
+//!
+//! `MutationObserver`s are told in a microtask of their own, queued with the
+//! promise jobs (Iris B4, step 2): the first mutation after the last delivery
+//! queues it, so it runs after the jobs queued before that mutation and
+//! before those queued after it. The mutation itself only writes to the
+//! [`MutationLog`]; the job executor asks the log before queueing each job
+//! (see [`mutation_observer_microtask_source`]), and the checkpoint asks it
+//! once more before draining, for the mutations made after the last job.
 
+use boa_engine::job::{Job, PromiseJob};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsValue};
+use boa_engine::{Context, JsResult, JsValue};
 
 use super::events::report_js_error;
+use super::mutations::{MutationLog, process_mutations};
+use crate::dom::dom_ctx;
+use crate::jobs::HostJobSource;
 use crate::state::DomCtx;
 
-/// The most rounds of "promise jobs, then mutation observers" in one
-/// checkpoint: observers which keep mutating what they observe would
-/// otherwise never let the checkpoint end.
+/// The most drains in one checkpoint. Another drain is needed only when the
+/// last job of a drain made mutations: observers which keep mutating what
+/// they observe, without queueing promise jobs, would otherwise never let
+/// the checkpoint end.
 const MAX_CHECKPOINT_ROUNDS: usize = 64;
 
 /// Whether JavaScript is running right now, i.e. whether the JavaScript
@@ -55,21 +68,27 @@ pub(crate) fn call_from_engine(
     result
 }
 
-/// The HTML standard's microtask checkpoint: run promise jobs (and
-/// `queueMicrotask` callbacks) until the queue is empty, deliver the DOM
-/// mutations they made to `MutationObserver`s, and repeat while observers
-/// queue more. Then let go of the objects `WeakRef.prototype.deref()` kept
-/// alive. A checkpoint never starts inside another one.
+/// The HTML standard's microtask checkpoint: run the microtasks (promise
+/// jobs, `queueMicrotask` callbacks and the mutation observer microtask)
+/// until the queue is empty. Then let go of the objects
+/// `WeakRef.prototype.deref()` kept alive. A checkpoint never starts inside
+/// another one.
 pub(crate) fn perform_microtask_checkpoint(ctx: &DomCtx, context: &mut Context, description: &str) {
     if std::mem::replace(&mut ctx.state.borrow_mut().performing_microtask_checkpoint, true) {
         return;
     }
+    let mutation_log = ctx.state.borrow().mutation_log.clone();
     for _ in 0..MAX_CHECKPOINT_ROUNDS {
+        // The mutations made since the last job was queued
+        ctx.jobs.queue_host_job(context);
         if let Err(error) = context.run_jobs() {
             report_js_error(ctx, context, description, &error);
         }
         report_cut_job_chain(ctx, context, description);
-        if !super::mutations::process_mutations(ctx, context) {
+        // The queue is empty now, also when a drain was cut short or stopped
+        // by an error, which drop the jobs left
+        mutation_log.forget_observer_microtask();
+        if mutation_log.is_empty() {
             break;
         }
     }
@@ -91,4 +110,27 @@ fn report_cut_job_chain(ctx: &DomCtx, context: &mut Context, description: &str) 
     }
     let error = boa_engine::JsError::from_opaque(JsValue::from(boa_engine::JsString::from(message)));
     report_js_error(ctx, context, description, &error);
+}
+
+/// What the job executor asks before queueing each job (see
+/// [`BudgetJobExecutor::set_host_job_source`](crate::jobs::BudgetJobExecutor::set_host_job_source)):
+/// the mutation observer microtask, if mutations are waiting and none is
+/// queued for them (the HTML standard's "queue a mutation observer
+/// microtask").
+pub(crate) fn mutation_observer_microtask_source(mutation_log: MutationLog) -> HostJobSource {
+    Box::new(move || {
+        mutation_log
+            .claim_observer_microtask()
+            .then(|| Job::PromiseJob(PromiseJob::new(run_mutation_observer_microtask)))
+    })
+}
+
+/// The mutation observer microtask: deliver the records to the observers.
+/// It never fails, because a failed job makes Boa drop every job queued
+/// after it; errors of the observers are reported by [`process_mutations`].
+fn run_mutation_observer_microtask(context: &mut Context) -> JsResult<JsValue> {
+    if let Ok(ctx) = dom_ctx(context) {
+        process_mutations(&ctx, context);
+    }
+    Ok(JsValue::undefined())
 }

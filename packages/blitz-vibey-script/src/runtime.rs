@@ -91,6 +91,9 @@ impl ScriptRuntime {
         // The job queue, with its drain budget (see [`crate::jobs`])
         let jobs = Rc::new(crate::jobs::BudgetJobExecutor::new());
         let ctx = DomCtx::new(doc, jobs.clone());
+        jobs.set_host_job_source(event_loop::mutation_observer_microtask_source(
+            ctx.state.borrow().mutation_log.clone(),
+        ));
         {
             let mut state = ctx.state.borrow_mut();
             state.base_url = base_url.cloned();

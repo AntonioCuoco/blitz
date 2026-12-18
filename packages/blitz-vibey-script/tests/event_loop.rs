@@ -2,6 +2,10 @@
 //! (Iris B4, step 1): the microtasks of one task run before the next task,
 //! and those of one listener of a user event before the next listener, while
 //! events dispatched by script run all their listeners first.
+//!
+//! And for the mutation observer microtask (Iris B4, step 2): it is queued
+//! with the promise jobs at the first mutation, so observers hear about a
+//! mutation in order with the promises queued before and after it.
 
 use std::time::Duration;
 
@@ -212,4 +216,183 @@ fn microtasks_that_queue_more_microtasks_finish_in_the_same_checkpoint() {
     );
     run_due_timers(&mut doc);
     assert_eq!(eval(&mut doc, "log.join(',')"), "depth 100,timer 2");
+}
+
+/// Run `code` in a timer, as a task of its own, and give back `log`
+fn run_in_a_task(doc: &mut ScriptDocument, code: &str) -> String {
+    eval(doc, &format!("globalThis.log = []; setTimeout(() => {{ {code} }}, 0);"));
+    run_due_timers(doc);
+    eval(doc, "log.join(',')")
+}
+
+#[test]
+fn the_observer_runs_where_the_first_mutation_queued_it() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         new MutationObserver(() => log.push('observer')).observe(node, { attributes: true });
+         Promise.resolve().then(() => log.push('promise 1'));
+         node.setAttribute('data-a', '1');
+         queueMicrotask(() => log.push('microtask 2'));
+         Promise.resolve().then(() => log.push('promise 3'));",
+    );
+    assert_eq!(log, "promise 1,observer,microtask 2,promise 3");
+}
+
+#[test]
+fn two_mutations_give_one_observer_call_at_the_first() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         new MutationObserver((records) => log.push('observer with ' + records.length)).observe(node, { attributes: true });
+         node.setAttribute('data-a', '1');
+         Promise.resolve().then(() => log.push('promise'));
+         node.setAttribute('data-b', '2');",
+    );
+    assert_eq!(log, "observer with 2,promise");
+}
+
+#[test]
+fn promises_of_the_observer_queue_after_those_already_queued() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         new MutationObserver(() => {
+             log.push('observer');
+             Promise.resolve().then(() => log.push('promise of the observer'));
+         }).observe(node, { attributes: true });
+         node.setAttribute('data-a', '1');
+         Promise.resolve().then(() => {
+             log.push('promise 1');
+             Promise.resolve().then(() => log.push('nested promise 1'));
+         });",
+    );
+    assert_eq!(log, "observer,promise 1,promise of the observer,nested promise 1");
+}
+
+#[test]
+fn a_mutation_in_a_promise_queues_the_observer_after_the_promises_already_queued() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         new MutationObserver(() => log.push('observer')).observe(node, { childList: true });
+         Promise.resolve().then(() => { log.push('promise 1'); node.append(document.createElement('span')); });
+         Promise.resolve().then(() => log.push('promise 2'));",
+    );
+    assert_eq!(log, "promise 1,promise 2,observer");
+}
+
+#[test]
+fn a_mutation_made_by_the_last_microtask_still_reaches_the_observer() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         new MutationObserver(() => log.push('observer')).observe(node, { attributes: true });
+         Promise.resolve().then(() => { node.setAttribute('data-a', '1'); log.push('promise'); });
+         setTimeout(() => log.push('next task'), 0);",
+    );
+    // The second timer was set from the first, so it is not due yet
+    run_due_timers(&mut doc);
+    assert_eq!(log, "promise,observer");
+    assert_eq!(eval(&mut doc, "log.join(',')"), "promise,observer,next task");
+}
+
+#[test]
+fn the_click_bossfight_matches_the_standard() {
+    // Jake Archibald's "Tasks, microtasks, queues and schedules", also WPT's
+    // task_microtask_ordering: el.click() from script
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const outer = document.getElementById('outer');
+         const inner = document.getElementById('btn');
+         new MutationObserver(() => log.push('mutate')).observe(outer, { attributes: true });
+         const listener = () => {
+             log.push('click');
+             Promise.resolve().then(() => log.push('promise'));
+             outer.setAttribute('data-random', String(Math.random()));
+         };
+         inner.addEventListener('click', listener);
+         outer.addEventListener('click', listener);
+         inner.click();
+         log.push('done');",
+    );
+    assert_eq!(log, "click,click,done,promise,mutate,promise");
+}
+
+#[test]
+fn the_user_click_bossfight_matches_the_standard() {
+    let mut doc = doc_from_html(PAGE);
+    eval(
+        &mut doc,
+        "globalThis.log = [];
+         const outer = document.getElementById('outer');
+         const inner = document.getElementById('btn');
+         new MutationObserver(() => log.push('mutate')).observe(outer, { attributes: true });
+         const listener = () => {
+             log.push('click');
+             Promise.resolve().then(() => log.push('promise'));
+             outer.setAttribute('data-random', String(Math.random()));
+         };
+         inner.addEventListener('click', listener);
+         outer.addEventListener('click', listener);",
+    );
+    click(&mut doc, "#btn");
+    assert_eq!(
+        eval(&mut doc, "log.join(',')"),
+        "click,promise,mutate,click,promise,mutate"
+    );
+}
+
+#[test]
+fn an_observer_that_keeps_mutating_what_it_observes_does_not_hang() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         let calls = 0;
+         new MutationObserver(() => { calls += 1; node.setAttribute('data-n', String(calls)); }).observe(node, { attributes: true });
+         node.setAttribute('data-n', '0');
+         setTimeout(() => log.push('calls ' + (calls > 1 ? 'many' : calls)), 0);",
+    );
+    assert_eq!(log, "");
+    run_due_timers(&mut doc);
+    assert_eq!(eval(&mut doc, "log.join(',')"), "calls many");
+}
+
+#[test]
+fn an_observer_that_throws_does_not_drop_the_other_microtasks() {
+    let mut doc = doc_from_html(PAGE);
+    eval(
+        &mut doc,
+        "globalThis.log = [];
+         setTimeout(() => {
+             const node = document.getElementById('outer');
+             new MutationObserver(() => { log.push('observer'); throw new Error('observer failed'); }).observe(node, { attributes: true });
+             node.setAttribute('data-a', '1');
+             Promise.resolve().then(() => log.push('promise'));
+         }, 0);",
+    );
+    run_due_timers(&mut doc);
+    let errors = doc.take_js_errors();
+    assert!(errors.iter().any(|e| e.contains("observer failed")), "{errors:?}");
+    assert_eq!(eval(&mut doc, "log.join(',')"), "observer,promise");
+}
+
+#[test]
+fn mutations_without_observers_change_nothing_in_the_order() {
+    let mut doc = doc_from_html(PAGE);
+    let log = run_in_a_task(
+        &mut doc,
+        "const node = document.getElementById('outer');
+         node.setAttribute('data-a', '1');
+         Promise.resolve().then(() => { log.push('promise 1'); node.setAttribute('data-b', '2'); });
+         queueMicrotask(() => log.push('microtask 2'));",
+    );
+    assert_eq!(log, "promise 1,microtask 2");
 }

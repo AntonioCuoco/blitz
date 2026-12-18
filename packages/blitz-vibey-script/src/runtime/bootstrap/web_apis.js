@@ -248,7 +248,9 @@
     }
 
     // `MutationObserver`. Rust buffers the document's mutations and passes
-    // them to `__blitz_deliver_mutations` after each microtask checkpoint, as
+    // them to `__blitz_deliver_mutations` in the mutation observer microtask,
+    // queued with the promise jobs at the first mutation (see
+    // runtime/event_loop.rs), as
     // `[seq, type, target, node, attributeName, previousSibling, removed]`
     // arrays. Records have no `oldValue`.
     //

@@ -4,8 +4,10 @@
 //! The document's mutator already reports every mutation to nodes in the
 //! document to its devtools provider. A [`MutationTap`] is installed as that
 //! provider (forwarding to any provider set before it) and buffers the records
-//! in a [`MutationLog`]. The runtime drains the log after each microtask
-//! checkpoint (see [`process_mutations`]).
+//! in a [`MutationLog`]. The log is drained by the mutation observer
+//! microtask, which is queued with the promise jobs at the first mutation
+//! after the last one ran (see [`crate::runtime::event_loop`]), and which
+//! calls [`process_mutations`].
 //!
 //! Limitations: records carry no `oldValue`, and mutations inside subtrees
 //! which are not in the document are not observed.
@@ -41,6 +43,9 @@ struct Buffer {
     records: Vec<(u64, MutationRecord)>,
     /// Sequence number of the next record
     next_seq: u64,
+    /// Whether a mutation observer microtask is queued to deliver the
+    /// records (the HTML standard's "mutation observer microtask queued")
+    observer_microtask_queued: bool,
 }
 
 impl MutationLog {
@@ -55,8 +60,29 @@ impl MutationLog {
         }
     }
 
+    /// Take the buffered records, for the mutation observer microtask: from
+    /// now on a new mutation needs a new microtask.
     fn take(&self) -> Vec<(u64, MutationRecord)> {
-        std::mem::take(&mut self.0.lock().unwrap().records)
+        let mut buffer = self.0.lock().unwrap();
+        buffer.observer_microtask_queued = false;
+        std::mem::take(&mut buffer.records)
+    }
+
+    /// Whether records are waiting with no mutation observer microtask queued
+    /// for them. If so, the caller queues one: it counts as queued from now.
+    pub(crate) fn claim_observer_microtask(&self) -> bool {
+        let mut buffer = self.0.lock().unwrap();
+        let needed = !buffer.records.is_empty() && !buffer.observer_microtask_queued;
+        if needed {
+            buffer.observer_microtask_queued = true;
+        }
+        needed
+    }
+
+    /// The job queue was emptied (drained, or dropped when a drain was cut
+    /// short), so no mutation observer microtask is queued any more.
+    pub(crate) fn forget_observer_microtask(&self) {
+        self.0.lock().unwrap().observer_microtask_queued = false;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -194,15 +220,14 @@ pub(crate) fn has_parent(
 }
 
 /// Process the mutations made since the last call: queue `load` events for
-/// inserted `<link>` elements, and pass the records to the bootstrap's
-/// `MutationObserver` implementation (`__blitz_deliver_mutations`).
-///
-/// Returns `true` if records were delivered to JavaScript (whose callbacks
-/// may have queued microtasks or made further mutations).
-pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) -> bool {
+/// inserted `<link>` elements, queue inserted `<script>`s, and pass the
+/// records to the bootstrap's `MutationObserver` implementation
+/// (`__blitz_deliver_mutations`). The body of the mutation observer
+/// microtask.
+pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) {
     let records = ctx.state.borrow().mutation_log.take();
     if records.is_empty() {
-        return false;
+        return;
     }
     // Layout observers' targets may have moved or resized
     ctx.state.borrow_mut().rendering.layout_dirty = true;
@@ -216,7 +241,7 @@ pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) -> bool {
         .collect();
     crate::runtime::scripts::queue_inserted_scripts(ctx, &inserted);
     if !ctx.state.borrow().deliver_mutations {
-        return false;
+        return;
     }
 
     let raw: Vec<JsValue> = records
@@ -224,7 +249,7 @@ pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) -> bool {
         .filter_map(|(seq, record)| raw_record(ctx, *seq, record, context))
         .collect();
     if raw.is_empty() {
-        return false;
+        return;
     }
     let raw = JsArray::from_iter(raw, context);
     if let Err(error) =
@@ -232,7 +257,6 @@ pub(crate) fn process_mutations(ctx: &DomCtx, context: &mut Context) -> bool {
     {
         report_js_error(ctx, context, "MutationObserver", &error);
     }
-    true
 }
 
 /// A mutation record as passed to `__blitz_deliver_mutations`:

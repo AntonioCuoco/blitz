@@ -17,6 +17,12 @@
 //! are dropped, the drain returns, and an error goes to the page's console
 //! with the number of jobs and the functions that queued the last one (when
 //! a script did). The page keeps running (timers, events), minus the chain.
+//!
+//! The executor also asks a host job source (see
+//! [`BudgetJobExecutor::set_host_job_source`]) before queueing each job: the
+//! runtime uses it for the mutation observer microtask, which the HTML
+//! standard queues at the time of the first mutation, so that it runs in
+//! order with the promise jobs queued before and after that mutation.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -52,7 +58,14 @@ pub(crate) struct BudgetJobExecutor {
     /// Jobs queued during the current drain: millions mean a loop, a few
     /// thousand mean slow but finite work.
     queued: Cell<u64>,
+    /// Asked before each job is queued, for a job of the host's that must
+    /// come first (see [`Self::set_host_job_source`]).
+    host_job_source: RefCell<Option<HostJobSource>>,
 }
+
+/// A job the host has waiting, if any (see
+/// [`BudgetJobExecutor::set_host_job_source`]).
+pub(crate) type HostJobSource = Box<dyn Fn() -> Option<Job>>;
 
 impl BudgetJobExecutor {
     pub(crate) fn new() -> Self {
@@ -63,6 +76,39 @@ impl BudgetJobExecutor {
             tripped: Cell::new(false),
             culprit: RefCell::new(String::new()),
             queued: Cell::new(0),
+            host_job_source: RefCell::new(None),
+        }
+    }
+
+    /// Set what to ask, before each job is queued, for a job of the host's
+    /// that is already due and must be queued first.
+    pub(crate) fn set_host_job_source(&self, source: HostJobSource) {
+        *self.host_job_source.borrow_mut() = Some(source);
+    }
+
+    /// Queue the host's waiting job, if it has one (see
+    /// [`Self::set_host_job_source`]).
+    pub(crate) fn queue_host_job(&self, context: &mut Context) {
+        let job = self.host_job_source.borrow().as_ref().and_then(|source| source());
+        if let Some(job) = job {
+            self.count_queued_job(context);
+            self.inner.clone().enqueue_job(job, context);
+        }
+    }
+
+    /// Count a job queued during a drain, and cut the drain short if it has
+    /// become a runaway chain.
+    fn count_queued_job(&self, context: &mut Context) {
+        self.queued.set(self.queued.get() + 1);
+        if let Some(started) = self.started.get()
+            && runaway(started.elapsed(), self.queued.get())
+            && !self.tripped.get()
+        {
+            self.inner
+                .get_cancellation_token()
+                .store(true, Ordering::Relaxed);
+            self.tripped.set(true);
+            *self.culprit.borrow_mut() = queued_from(context);
         }
     }
 
@@ -78,17 +124,8 @@ impl BudgetJobExecutor {
 
 impl JobExecutor for BudgetJobExecutor {
     fn enqueue_job(self: Rc<Self>, job: Job, context: &mut Context) {
-        self.queued.set(self.queued.get() + 1);
-        if let Some(started) = self.started.get()
-            && runaway(started.elapsed(), self.queued.get())
-            && !self.tripped.get()
-        {
-            self.inner
-                .get_cancellation_token()
-                .store(true, Ordering::Relaxed);
-            self.tripped.set(true);
-            *self.culprit.borrow_mut() = queued_from(context);
-        }
+        self.queue_host_job(context);
+        self.count_queued_job(context);
         self.inner.clone().enqueue_job(job, context);
     }
 
