@@ -212,7 +212,7 @@ pub(crate) fn has_parent(
 }
 
 /// Process the mutations made since the last call: queue `load` events for
-/// inserted `<link>` elements, queue inserted `<script>`s, and queue the
+/// inserted `<link>` elements, prepare inserted `<script>`s, and queue the
 /// records with the `MutationObserver`s interested in them
 /// (`__blitz_queue_mutation_records` in the bootstrap). Returns `true` if
 /// any observer got a record: it must then be told in the mutation observer
@@ -232,7 +232,14 @@ pub(crate) fn flush_mutation_records(ctx: &DomCtx, context: &mut Context) -> boo
             _ => None,
         })
         .collect();
-    crate::runtime::scripts::queue_inserted_scripts(ctx, &inserted);
+    // Scripts connected by an insertion the DOM methods did not prepare
+    // themselves (see `runtime/scripts.rs`)
+    crate::runtime::scripts::prepare_inserted_scripts(
+        ctx,
+        &inserted,
+        context,
+        crate::runtime::scripts::InlineClassicScripts::RunAsTask,
+    );
     if !ctx.state.borrow().deliver_mutations {
         return false;
     }

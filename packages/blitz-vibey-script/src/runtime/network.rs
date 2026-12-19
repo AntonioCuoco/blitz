@@ -102,9 +102,11 @@ impl ScriptRuntime {
         })
     }
 
-    /// The number of network requests started and not yet answered or aborted
+    /// The number of network requests started and not yet answered or
+    /// aborted: `fetch()`, `XMLHttpRequest` and inserted scripts' sources
     pub fn network_requests_in_flight(&self) -> usize {
-        self.ctx.state.borrow().net_in_flight.len()
+        let state = self.ctx.state.borrow();
+        state.net_in_flight.len() + state.inserted_scripts.downloads_in_flight()
     }
 }
 

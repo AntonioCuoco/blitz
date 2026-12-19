@@ -67,7 +67,7 @@ pub(crate) fn free_unreachable_detached_trees(ctx: &DomCtx) -> usize {
 /// The nodes the runtime itself still needs, which keep their whole tree
 /// alive whatever script holds (wrappers are not included)
 pub(crate) fn runtime_pinned_nodes(state: &RuntimeState) -> Vec<NodeId> {
-    let mut pinned: Vec<NodeId> = state.pending_scripts.clone();
+    let mut pinned: Vec<NodeId> = state.inserted_scripts.nodes().collect();
     pinned.extend(state.current_script);
     pinned.extend(state.pending_link_loads.iter().copied());
     pinned.extend(state.mutation_log.node_ids());
@@ -152,6 +152,8 @@ pub(crate) fn group_root(
 fn forget_freed_nodes(state: &mut RuntimeState, freed: &[NodeId]) {
     for node_id in freed {
         state.started_scripts.remove(node_id);
+        state.scripts_not_force_async.remove(node_id);
+        state.written_scripts.remove(node_id);
         state.canvases.forget(*node_id);
         state.node_wrappers.remove(node_id);
     }

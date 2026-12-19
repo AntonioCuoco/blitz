@@ -284,6 +284,8 @@ fn scripts_load_from_blob_urls() {
     let mut d = doc("<p>x</p>");
     d.eval("const u = URL.createObjectURL(new Blob(['window.fromBlob = 42'], { type: 'text/javascript' })); \
             const s = document.createElement('script'); s.onload = () => { window.loaded = true }; s.src = u; document.head.append(s);");
+    // An inserted external script is a task of its own, on the next poll
+    blitz_dom::Document::poll(&mut d, None);
     assert_eq!(eval(&mut d, "[window.fromBlob, window.loaded, typeof __blitz_blob_bytes].join()"), "\"42,true,undefined\"");
 }
 

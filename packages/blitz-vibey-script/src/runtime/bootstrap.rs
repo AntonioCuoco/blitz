@@ -5,7 +5,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
 use url::Url;
 
-use super::{css, events, fetch, network, rendering, timers, window};
+use super::{css, events, fetch, network, rendering, scripts, timers, window};
 use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
@@ -152,6 +152,10 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     );
     register_global_fn(context, "cancelAnimationFrame", 1, rendering::cancel_animation_frame);
     register_global_fn(context, "__blitz_page_hidden", 0, rendering::page_hidden);
+    register_global_fn(context, "__blitz_script_force_async", 1, scripts::script_force_async);
+    register_global_fn(context, "__blitz_running_parser_script", 0, scripts::running_parser_script);
+    register_global_fn(context, "__blitz_mark_written_script", 1, scripts::mark_written_script);
+    register_global_fn(context, "__blitz_set_script_force_async", 2, scripts::set_script_force_async);
     register_global_fn(
         context,
         "addEventListener",

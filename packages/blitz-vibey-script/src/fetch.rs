@@ -1,4 +1,4 @@
-//! Synchronous fetching of external script sources (`<script src="...">`)
+//! Fetching of external script sources (`<script src="...">`)
 
 use std::fmt;
 
@@ -29,12 +29,25 @@ impl fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
-/// Trait for synchronously fetching external script sources.
+/// Trait for fetching external script sources.
 ///
-/// Scripts are fetched synchronously because the HTML spec requires classic
-/// scripts to execute in document order, blocking parsing.
+/// The parser's scripts are fetched synchronously with [`fetch`](Self::fetch),
+/// because the HTML spec requires classic scripts to execute in document
+/// order, blocking parsing. Scripts inserted by script are fetched with
+/// [`start_fetch`](Self::start_fetch), which need not block.
 pub trait ScriptFetcher: 'static {
     fn fetch(&self, url: &Url) -> Result<String, FetchError>;
+
+    /// Start fetching `url` for a script inserted by script, without blocking
+    /// the page: answer through `reply`, from any thread, now or later. The
+    /// script runs on a later poll, once its source has arrived (and, for
+    /// scripts that are not async, the sources of those inserted before it).
+    ///
+    /// The default fetches right away with [`fetch`](Self::fetch): the script
+    /// still runs as a task of its own, but the page waits for the source.
+    fn start_fetch(&self, url: &Url, reply: crate::ScriptReply) {
+        reply.send(self.fetch(url));
+    }
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,

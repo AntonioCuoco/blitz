@@ -1265,7 +1265,7 @@
                 function (value) { this.setAttribute(attr, String(value)); });
         }
         const booleans = {
-            async: "async", defer: "defer", noModule: "nomodule", readOnly: "readonly",
+            defer: "defer", noModule: "nomodule", readOnly: "readonly",
             required: "required", multiple: "multiple", selected: "selected", open: "open",
             controls: "controls", autoplay: "autoplay", loop: "loop", muted: "muted",
             playsInline: "playsinline", noValidate: "novalidate", formNoValidate: "formnovalidate",
@@ -1278,6 +1278,17 @@
                 function () { return this.hasAttribute(attr); },
                 function (value) { if (value) this.setAttribute(attr, ""); else this.removeAttribute(attr); });
         }
+        // `script.async` also reads the script's "force async" flag, on for
+        // scripts made by `createElement`: they are async unless set to false
+        // (inserted scripts that are not async run in insertion order)
+        reflect("async",
+            function () {
+                return this.hasAttribute("async") || (this.localName === "script" && __blitz_script_force_async(this));
+            },
+            function (value) {
+                if (this.localName === "script") __blitz_set_script_force_async(this, false);
+                if (value) this.setAttribute("async", ""); else this.removeAttribute("async");
+            });
         // Enumerated attributes whose missing/invalid value is `null`
         const nullable = { crossOrigin: "crossorigin" };
         for (const [prop, attr] of Object.entries(nullable)) {

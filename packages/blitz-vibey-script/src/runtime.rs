@@ -197,20 +197,10 @@ impl ScriptRuntime {
     }
 
     /// A microtask checkpoint (see
-    /// [`event_loop::perform_microtask_checkpoint`]), then the `<script>`s
-    /// that the task inserted (see `runtime/scripts.rs`), which may queue
-    /// further microtasks. Bounded, like the checkpoint itself.
-    ///
-    /// Inserted external scripts run here only until they become tasks of
-    /// their own (Iris B4, step 5).
+    /// [`event_loop::perform_microtask_checkpoint`]). The `<script>`s a task
+    /// inserts are tasks of their own (see `runtime/scripts.rs`).
     pub fn perform_microtask_checkpoint(&mut self, description: &str) {
-        const MAX_SCRIPT_ROUNDS: usize = 64;
-        for _ in 0..MAX_SCRIPT_ROUNDS {
-            event_loop::perform_microtask_checkpoint(&self.ctx, &mut self.context, description);
-            if !self.run_pending_scripts() {
-                break;
-            }
-        }
+        event_loop::perform_microtask_checkpoint(&self.ctx, &mut self.context, description);
     }
 
     /// Let go of the objects `WeakRef.prototype.deref()` kept alive, as at the

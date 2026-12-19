@@ -44,6 +44,10 @@ pub struct ScriptDocument {
     /// Shared with the module loader registered on the Boa context
     fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     scripts_executed: bool,
+    /// Set once `DOMContentLoaded` has fired, until the window's `load`
+    /// event fires: it waits for the scripts inserted meanwhile, as fetching
+    /// a script delays the load event in browsers
+    load_event_waiting: bool,
 
     // Timer wakeups: a background thread which wakes the event loop (via the
     // `Waker` passed to `poll`) when the next JS timer is due.
@@ -131,6 +135,7 @@ impl ScriptDocument {
             base_url,
             fetcher,
             scripts_executed: false,
+            load_event_waiting: false,
             waker,
             timer_thread: None,
             timer_thread_enabled: true,
@@ -199,15 +204,19 @@ impl ScriptDocument {
         self
     }
 
-    /// The number of `fetch()`/`XMLHttpRequest` requests waiting for the
-    /// network. Embedders which drive the document manually should keep
-    /// polling while this is non-zero.
+    /// The number of requests waiting for the network: `fetch()`,
+    /// `XMLHttpRequest`, and the sources of scripts inserted by script.
+    /// Embedders which drive the document manually should keep polling while
+    /// this is non-zero.
     pub fn network_requests_in_flight(&self) -> usize {
         self.runtime.network_requests_in_flight()
     }
 
     /// Execute the document's `<script>` elements in document order, then fire
-    /// the `DOMContentLoaded` and `load` events.
+    /// the `DOMContentLoaded` and `load` events. If the scripts inserted
+    /// other scripts which are still downloading or waiting for their turn,
+    /// `load` (and `document.readyState` becoming `"complete"`) waits for
+    /// them: a later [`poll`](Document::poll) fires it.
     ///
     /// Does nothing if scripts have already been executed.
     pub fn execute_scripts(&mut self) {
@@ -256,7 +265,7 @@ impl ScriptDocument {
             if script.is_module {
                 // Inline modules resolve imports against the document base URL
                 let module_url = url.or_else(|| self.base_url.clone());
-                self.runtime.eval_module(&code, module_url.as_ref());
+                self.runtime.run_parser_script(|runtime| runtime.eval_module(&code, module_url.as_ref()));
             } else {
                 let description = url
                     .as_ref()
@@ -264,7 +273,7 @@ impl ScriptDocument {
                     .unwrap_or("<inline script>")
                     .to_string();
                 let previous = self.runtime.set_current_script(Some(script.node_id));
-                self.runtime.eval(&code, &description);
+                self.runtime.run_parser_script(|runtime| runtime.eval(&code, &description));
                 self.runtime.set_current_script(previous);
             }
         }
@@ -272,13 +281,25 @@ impl ScriptDocument {
         self.runtime
             .set_ready_state(crate::state::ReadyState::Interactive);
         self.runtime.dispatch_document_event("DOMContentLoaded");
+        self.load_event_waiting = true;
+        self.fire_load_event_when_ready();
+
+        self.request_redraw();
+        self.arm_timer_thread();
+    }
+
+    /// Fire the window's `load` event if it waits and no inserted script
+    /// does. Returns `true` if it fired.
+    fn fire_load_event_when_ready(&mut self) -> bool {
+        if !self.load_event_waiting || self.runtime.inserted_scripts_waiting() {
+            return false;
+        }
+        self.load_event_waiting = false;
         self.runtime
             .set_ready_state(crate::state::ReadyState::Complete);
         self.runtime.install_body_onload_attribute();
         self.runtime.dispatch_window_event("load");
-
-        self.request_redraw();
-        self.arm_timer_thread();
+        true
     }
 
     /// The resolved URLs of the document's external (`<script src="...">`) scripts,
@@ -691,6 +712,9 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.runtime.deliver_network_responses();
+        // Inserted scripts whose source arrived, each a task of its own
+        ran |= self.runtime.run_inserted_scripts();
+        ran |= self.fire_load_event_when_ready();
         ran |= self.runtime.run_due_timers();
         // Canvas pixels drawn by scripts become visible
         ran |= crate::runtime::canvas::flush(&self.runtime.ctx);

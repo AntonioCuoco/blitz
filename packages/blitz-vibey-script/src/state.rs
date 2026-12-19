@@ -134,8 +134,22 @@ pub(crate) struct RuntimeState {
     /// `<script>` elements that already ran or must never run (see
     /// [`crate::runtime::scripts`]).
     pub started_scripts: HashSet<NodeId>,
-    /// Inserted `<script>` elements waiting to run.
-    pub pending_scripts: Vec<NodeId>,
+    /// Inserted `<script>` elements waiting for their source or their turn
+    /// (see [`crate::inserted_scripts`]).
+    pub inserted_scripts: crate::inserted_scripts::InsertedScripts,
+    /// The `<script>` elements whose "force async" flag is off: set by
+    /// `script.async = false`, and for scripts made by
+    /// `createContextualFragment`. An inserted external script runs in
+    /// insertion order only if this is off and it has no `async` attribute.
+    /// Scripts made by `document.createElement` start with the flag on.
+    pub scripts_not_force_async: HashSet<NodeId>,
+    /// The `<script>` elements written by `document.write` and not prepared
+    /// yet: like the parser's own, they block it (see
+    /// [`crate::runtime::scripts`])
+    pub written_scripts: HashSet<NodeId>,
+    /// Whether a parser script (or a script it wrote) is running: only then
+    /// does `document.write` write, as in Chrome
+    pub running_parser_script: bool,
     /// The classic script running now, exposed as `document.currentScript`.
     pub current_script: Option<NodeId>,
     /// `navigator.languages`, most preferred first (empty: `en-US`, `en`).

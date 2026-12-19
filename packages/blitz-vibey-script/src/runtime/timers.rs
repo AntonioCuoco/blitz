@@ -24,12 +24,15 @@ const TIMER_CODE_DESCRIPTION: &str = "<timer code>";
 
 impl ScriptRuntime {
     /// When the event loop next has something to do: the soonest timer
-    /// round or rendering update (or now, if `<link>` `load` events or
-    /// network responses are due)
+    /// round or rendering update (or now, if `<link>` `load` events, network
+    /// responses or inserted scripts are due)
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
         let timers = {
             let state = self.ctx.state.borrow();
-            if !state.pending_link_loads.is_empty() || !state.net_inbox.lock().unwrap().is_empty() {
+            if !state.pending_link_loads.is_empty()
+                || !state.net_inbox.lock().unwrap().is_empty()
+                || state.inserted_scripts.has_work_now()
+            {
                 return Some(state.clock.now());
             }
             state.timers.next_round(state.rendering.page_hidden)
@@ -62,10 +65,6 @@ impl ScriptRuntime {
             };
             run_timer_task(&self.ctx, &mut self.context, &timer);
             ran = true;
-        }
-        if ran {
-            // The `<script>`s the timers inserted (see `runtime/scripts.rs`)
-            self.perform_microtask_checkpoint("timer microtasks");
         }
         ran
     }

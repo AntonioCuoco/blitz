@@ -14,15 +14,16 @@ use super::{
 };
 use crate::state::Listener;
 
-/// The insertion methods: after inserting, they run the inline scripts they
-/// connected, as browsers do inside `appendChild` and friends.
+/// The insertion methods: after inserting, they prepare the scripts they
+/// connected, as browsers do inside `appendChild` and friends (inline classic
+/// scripts run right there).
 macro_rules! inserting {
     ($($vis:vis $name:ident => $inner:ident),* $(,)?) => {$(
         $vis fn $name(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
             let ctx = dom_ctx(context)?;
             let seq = ctx.state.borrow().mutation_log.next_seq();
             let result = $inner(this, args, context)?;
-            crate::runtime::scripts::run_inline_scripts_now(&ctx, seq, context);
+            crate::runtime::scripts::prepare_scripts_inserted_since(&ctx, seq, context);
             Ok(result)
         }
     )*};

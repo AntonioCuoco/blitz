@@ -20,12 +20,13 @@
 
     // --- document.write / writeln / open / close ---------------------------
     // While a parser script runs, the written markup goes right after it
-    // (scripts in it run, as they would in a browser). Later, Chrome ignores
-    // writes from asynchronous scripts; replacing the whole page would lose
-    // it, so writes after loading are ignored with a warning too.
+    // (scripts in it run before the next parser script, as they would in a
+    // browser). Chrome ignores writes from asynchronous scripts, such as those
+    // inserted by script; replacing the whole page would lose it, so writes
+    // after loading are ignored with a warning too.
     const writeMarkup = (markup) => {
         const script = document.currentScript;
-        if (!script || document.readyState === "complete") {
+        if (!script || !__blitz_running_parser_script() || document.readyState === "complete") {
             console.warn("document.write() ignored: the document has finished loading");
             return;
         }
@@ -37,6 +38,7 @@
             const fresh = document.createElement("script");
             for (const name of old.getAttributeNames()) fresh.setAttribute(name, old.getAttribute(name));
             fresh.textContent = old.textContent;
+            __blitz_mark_written_script(fresh);
             old.replaceWith(fresh);
         }
         const anchor = script.__blitzWriteAnchor && script.__blitzWriteAnchor.isConnected ? script.__blitzWriteAnchor : script;
@@ -112,6 +114,8 @@
                     const fresh = document.createElement("script");
                     for (const name of old.getAttributeNames()) fresh.setAttribute(name, old.getAttribute(name));
                     fresh.textContent = old.textContent;
+                    // Made by the parser: not async unless it says so
+                    __blitz_set_script_force_async(fresh, false);
                     old.replaceWith(fresh);
                 }
                 return fragment;
