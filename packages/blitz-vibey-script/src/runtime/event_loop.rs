@@ -92,8 +92,9 @@ pub(crate) fn clean_up_after_running_script(ctx: &DomCtx, context: &mut Context,
 /// The HTML standard's microtask checkpoint: run the microtasks (promise
 /// jobs, `queueMicrotask` callbacks and the mutation observer microtask)
 /// until the queue is empty. Then let go of the objects
-/// `WeakRef.prototype.deref()` kept alive. A checkpoint never starts inside
-/// another one.
+/// `WeakRef.prototype.deref()` kept alive, and queue the task that tells
+/// the page about the promises rejected without a handler. A checkpoint
+/// never starts inside another one.
 pub(crate) fn perform_microtask_checkpoint(ctx: &DomCtx, context: &mut Context, description: &str) {
     if std::mem::replace(&mut ctx.state.borrow_mut().performing_microtask_checkpoint, true) {
         return;
@@ -114,6 +115,7 @@ pub(crate) fn perform_microtask_checkpoint(ctx: &DomCtx, context: &mut Context, 
         }
     }
     context.clear_kept_objects();
+    super::errors::notify_about_rejected_promises(ctx);
     ctx.state.borrow_mut().performing_microtask_checkpoint = false;
 }
 

@@ -474,6 +474,21 @@ impl Promise {
         &self.state
     }
 
+    /// Iris patch: the reason of a rejected promise, for the HTML
+    /// standard's `PromiseRejectionEvent.reason`.
+    #[must_use]
+    pub const fn rejection_reason(&self) -> Option<&JsValue> {
+        self.state.as_rejected()
+    }
+
+    /// Iris patch: the promise's `[[PromiseIsHandled]]`: whether a handler
+    /// was ever added to it, which the HTML standard reads before firing
+    /// `unhandledrejection`.
+    #[must_use]
+    pub const fn is_handled(&self) -> bool {
+        self.handled
+    }
+
     /// [`Promise.try ( callbackfn, ...args )`][spec]
     ///
     /// Calls the given function and returns a new promise that is resolved if the function

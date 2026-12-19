@@ -117,8 +117,14 @@ pub fn attr_test_needs_scripts(doc: &BaseDocument) -> bool {
 }
 
 /// Wrap a parsed document in a [`ScriptDocument`] with the WPT script fetcher
-/// and execute its scripts
-pub fn run_document_scripts(ctx: &ThreadCtx, document: BaseDocument) -> ScriptDocument {
+/// and execute its scripts. `script_start_lines` (from the parse) makes the
+/// lines of the errors of inline scripts count from the start of the
+/// document, as tests of `window.onerror` expect.
+pub fn run_document_scripts(
+    ctx: &ThreadCtx,
+    document: BaseDocument,
+    script_start_lines: blitz_html::ScriptStartLines,
+) -> ScriptDocument {
     // The runner drives timers manually via `pump_timers`, so the background
     // timer wakeup thread is unnecessary. Timers run on virtual time: there is
     // no external event source, so `pump_timers` fast-forwards the clock to
@@ -126,7 +132,8 @@ pub fn run_document_scripts(ctx: &ThreadCtx, document: BaseDocument) -> ScriptDo
     let mut script_document = ScriptDocument::from_base_document(document)
         .without_timer_thread()
         .with_virtual_time()
-        .with_fetcher(WptScriptFetcher::new(ctx.wpt_dir.clone()));
+        .with_fetcher(WptScriptFetcher::new(ctx.wpt_dir.clone()))
+        .with_script_start_lines(script_start_lines);
     script_document.execute_scripts();
     script_document
 }
@@ -290,11 +297,13 @@ pub fn process_test_file(
     }
 }
 
+/// Parse a test into a document with its resources loaded; also returns the
+/// line on which each `<script>` starts (empty for XML).
 fn parse_and_resolve_document(
     ctx: &mut ThreadCtx,
     html: &str,
     relative_path: &str,
-) -> BaseDocument {
+) -> (BaseDocument, blitz_html::ScriptStartLines) {
     ctx.net_provider.reset();
     let config = DocumentConfig {
         base_url: Some(ctx.dummy_base_url.join(relative_path).unwrap().to_string()),
@@ -310,17 +319,17 @@ fn parse_and_resolve_document(
     // Extensions which wptserve serves with an XML content type must be parsed
     // as XML: content sniffing cannot detect all XHTML documents (e.g. ones
     // with a plain `<!DOCTYPE html>`)
-    let mut document = if is_xml(relative_path) {
-        HtmlDocument::from_xml(html, config)
+    let (mut document, script_start_lines) = if is_xml(relative_path) {
+        (HtmlDocument::from_xml(html, config), Default::default())
     } else {
-        HtmlDocument::from_html(html, config)
+        HtmlDocument::from_html_with_script_lines(html, config)
     };
 
     document.as_mut().set_viewport(ctx.viewport.clone());
     document.as_mut().resolve_at_time_origin();
     pump_net_provider(ctx, document.as_mut());
 
-    document.into()
+    (document.into(), script_start_lines)
 }
 
 /// Load pending resources (stylesheets, images, fonts), re-resolving the document

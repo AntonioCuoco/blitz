@@ -1,6 +1,6 @@
 use std::ops::{Deref, DerefMut};
 
-use crate::DocumentHtmlParser;
+use crate::{DocumentHtmlParser, ScriptStartLines};
 
 use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig};
 
@@ -44,6 +44,16 @@ impl HtmlDocument {
     /// XHTML documents.
     pub fn from_html(html: &str, config: DocumentConfig) -> Self {
         Self::parse_with(html, config, DocumentHtmlParser::parse_into_mutator)
+    }
+
+    /// Like [`from_html`](Self::from_html), and return the line on which each
+    /// `<script>` element starts (see [`ScriptStartLines`]).
+    pub fn from_html_with_script_lines(html: &str, config: DocumentConfig) -> (Self, ScriptStartLines) {
+        let mut doc = BaseDocument::new(config);
+        let mut mutr = doc.mutate();
+        let script_lines = DocumentHtmlParser::parse_into_mutator_with_script_lines(&mut mutr, html);
+        drop(mutr);
+        (HtmlDocument { inner: doc }, script_lines)
     }
 
     /// Parse XML (XHTML) into an [`HtmlDocument`]

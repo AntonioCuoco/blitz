@@ -1,101 +1,18 @@
-//! Event dispatch, window listeners, and uncaught exception reporting.
+//! Event dispatch and window listeners.
 
 use blitz_dom::NodeId;
 use blitz_traits::events::{DomEvent, DomEventData, EventState};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, js_string};
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
 
 use super::ScriptRuntime;
 use super::event_loop::call_from_engine;
 use crate::dom::event::{EventRef, create_event, create_event_at, create_event_for_dom_event};
-use crate::dom::{dom_ctx, js_str, node_wrapper};
+use crate::dom::{dom_ctx, node_wrapper};
 use crate::state::{DomCtx, Listener};
 
-/// Report an unhandled JavaScript error: record it in the runtime state for the
-/// embedder to collect via
-/// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors),
-/// then fire an `error` event at the window (the HTML "report an exception"
-/// steps) so that `window.onerror` / `addEventListener("error")` handlers
-/// observe it.
-pub(super) fn report_js_error(ctx: &DomCtx, context: &mut Context, what: &str, error: &JsError) {
-    #[cfg(feature = "tracing")]
-    tracing::error!("Uncaught JS error in {what}: {error}");
-    let already_dispatching = {
-        let mut state = ctx.state.borrow_mut();
-        state.record_error(format!("Uncaught JS error in {what}: {error}"));
-        std::mem::replace(&mut state.dispatching_error_event, true)
-    };
-    if already_dispatching {
-        return;
-    }
-    dispatch_error_event(ctx, context, error);
-    ctx.state.borrow_mut().dispatching_error_event = false;
-}
-
-/// Fire an `ErrorEvent`-shaped `error` event at the window for an uncaught
-/// exception. Exceptions thrown by the handlers themselves are recorded (via
-/// [`report_js_error`]) but do not fire further `error` events.
-fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
-    let listeners: Vec<Listener> = {
-        let mut state = ctx.state.borrow_mut();
-        match state.window_listeners.get_mut("error") {
-            Some(listeners) => {
-                let cloned = listeners.clone();
-                listeners.retain(|l| !l.once);
-                cloned
-            }
-            None => Vec::new(),
-        }
-    };
-    let onerror = context
-        .global_object()
-        .get(js_string!("onerror"), context)
-        .ok()
-        .and_then(|handler| handler.as_object().filter(|h| h.is_callable()));
-    if listeners.is_empty() && onerror.is_none() {
-        return;
-    }
-
-    let global: JsValue = context.global_object().into();
-    let event_obj = create_event(ctx, "error", false, true, &global, context);
-    crate::dom::define_value(&event_obj, "currentTarget", global.clone(), context);
-    let error_value = error
-        .clone()
-        .into_opaque(context)
-        .unwrap_or_else(|_| js_str(&error.to_string()));
-    let message = error_value
-        .as_object()
-        .and_then(|obj| obj.get(js_string!("message"), context).ok())
-        .filter(|message| message.is_string())
-        .unwrap_or_else(|| js_str(&error.to_string()));
-    crate::dom::define_value(&event_obj, "message", message.clone(), context);
-    crate::dom::define_value(&event_obj, "filename", js_str(""), context);
-    crate::dom::define_value(&event_obj, "lineno", JsValue::from(0), context);
-    crate::dom::define_value(&event_obj, "colno", JsValue::from(0), context);
-    crate::dom::define_value(&event_obj, "error", error_value.clone(), context);
-
-    for listener in listeners {
-        call_from_engine(
-            ctx,
-            context,
-            &listener.callback,
-            &global,
-            &[event_obj.clone().into()],
-            "error event listener",
-        );
-    }
-    // `window.onerror(message, source, lineno, colno, error)`
-    if let Some(handler) = onerror {
-        let args = [
-            message,
-            js_str(""),
-            JsValue::from(0),
-            JsValue::from(0),
-            error_value,
-        ];
-        call_from_engine(ctx, context, &handler, &global, &args, "error event listener");
-    }
-}
+/// Uncaught errors are reported by [`super::errors`].
+pub(super) use super::errors::report_js_error;
 
 impl ScriptRuntime {
     /// Install the `<body onload="...">` attribute (if any) as the window's
@@ -375,6 +292,8 @@ pub(super) fn window_add_event_listener(
     else {
         return Ok(JsValue::undefined());
     };
+    // The window is the last target of every event: capture changes nothing
+    let (_, once) = crate::dom::node::listener_options(args.get(2), context)?;
 
     let mut state = ctx.state.borrow_mut();
     let listeners = state.window_listeners.entry(event_type).or_default();
@@ -385,7 +304,7 @@ pub(super) fn window_add_event_listener(
         listeners.push(Listener {
             callback,
             capture: false,
-            once: false,
+            once,
         });
     }
     Ok(JsValue::undefined())
@@ -514,7 +433,7 @@ pub(crate) fn dispatch_along_chain(
 
 /// Call the window's listeners for an event (and, if `include_handler`, its
 /// `window.on<event>` handler). Returns `true` if any was invoked.
-fn call_window_listeners(
+pub(super) fn call_window_listeners(
     ctx: &DomCtx,
     context: &mut Context,
     name: &str,

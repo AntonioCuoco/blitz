@@ -166,12 +166,25 @@ pub(crate) struct RuntimeState {
     /// exception, so that exceptions thrown by `error` handlers themselves are
     /// only recorded and not re-dispatched
     pub dispatching_error_event: bool,
+    /// The promises rejected without a handler, shared with the host hooks
+    /// that Boa tells (see [`crate::promise_rejections`])
+    pub promise_rejections: Rc<RefCell<crate::promise_rejections::PromiseRejections>>,
+    /// The URLs of the classic scripts of another origin that ran: their
+    /// errors reach the page as `"Script error."`, without details (see
+    /// [`crate::runtime::errors`])
+    pub muted_script_urls: HashSet<String>,
+    /// Set when more scripts than [`crate::runtime::errors::MAX_MUTED_SCRIPT_URLS`]
+    /// were muted: then every script of another origin is
+    pub muted_script_urls_overflowed: bool,
     /// Set while a microtask checkpoint runs, so that a callback inside it
     /// cannot start another one (the HTML standard's "performing a microtask
     /// checkpoint" flag)
     pub performing_microtask_checkpoint: bool,
     /// The document base URL, against which `fetch()` URLs are resolved
     pub base_url: Option<Url>,
+    /// The document's own URL (`location`): the file named by the errors of
+    /// its inline scripts, and the origin scripts are compared with
+    pub document_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
     /// The embedder's network for asynchronous `fetch()` and `XMLHttpRequest`

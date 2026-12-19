@@ -26,7 +26,7 @@ pub fn process_attr_test(
     html: &str,
     relative_path: &str,
 ) -> (TestStatus, SubtestCounts, Vec<SubtestResult>) {
-    let mut document = parse_and_resolve_document(ctx, html, relative_path);
+    let (mut document, script_start_lines) = parse_and_resolve_document(ctx, html, relative_path);
 
     // Some checkLayout tests generate their test DOM with an inline script (or
     // run extra `test()`s of their own): for those, execute the document's
@@ -35,7 +35,7 @@ pub fn process_attr_test(
     // `checkLayout()` keep the fast no-JS path (the checkLayout checks are
     // re-implemented natively below).
     if attr_test_needs_scripts(&document) {
-        let mut script_document = run_document_scripts(ctx, document);
+        let mut script_document = run_document_scripts(ctx, document, script_start_lines);
         for error in script_document.take_js_errors() {
             warn!("{relative_path}: {error}");
         }

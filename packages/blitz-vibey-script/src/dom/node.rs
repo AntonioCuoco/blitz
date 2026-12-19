@@ -746,22 +746,7 @@ fn add_event_listener(
         return Ok(JsValue::undefined());
     }
 
-    // Parse options (bool `capture` or `{ capture, once }`)
-    let mut capture = false;
-    let mut once = false;
-    match args.get(2) {
-        Some(options) if options.is_object() => {
-            let options = options.as_object().unwrap();
-            capture = options
-                .get(boa_engine::js_string!("capture"), context)?
-                .to_boolean();
-            once = options
-                .get(boa_engine::js_string!("once"), context)?
-                .to_boolean();
-        }
-        Some(options) => capture = options.to_boolean(),
-        None => {}
-    }
+    let (capture, once) = listener_options(args.get(2), context)?;
 
     // Always the node's cached wrapper, even when `this` is another object
     // carrying the node id (`Node.prototype.addEventListener.call(el.style, …)`):
@@ -783,6 +768,22 @@ fn add_event_listener(
     });
 
     Ok(JsValue::undefined())
+}
+
+/// The options of `addEventListener`: a boolean `capture`, or an object
+/// `{ capture, once }`. Returns `(capture, once)`.
+pub(crate) fn listener_options(options: Option<&JsValue>, context: &mut Context) -> JsResult<(bool, bool)> {
+    match options {
+        Some(options) => match options.as_object() {
+            Some(options) => {
+                let capture = options.get(boa_engine::js_string!("capture"), context)?.to_boolean();
+                let once = options.get(boa_engine::js_string!("once"), context)?.to_boolean();
+                Ok((capture, once))
+            }
+            None => Ok((options.to_boolean(), false)),
+        },
+        None => Ok((false, false)),
+    }
 }
 
 fn remove_event_listener(

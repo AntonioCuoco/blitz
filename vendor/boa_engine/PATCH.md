@@ -72,3 +72,30 @@ teneva vivo per sempre (Iris B3, "Memoria dei nodi.md").
 `WeakGc` come il `WeakRef` di Boa; `upgrade()` ridà l'oggetto se non è stato
 raccolto, `is_alive()` lo dice. Nessun `unsafe`. Test in
 `packages/blitz-vibey-script/tests/weak_objects.rs`. Da proporre a Boa.
+
+## Dove nasce un errore, e lo stato delle promise rifiutate
+
+In `src/error/mod.rs` (`JsError::source_positions`, `JsErrorSourcePosition`) e
+`src/builtins/promise/mod.rs` (`Promise::rejection_reason`, `Promise::is_handled`).
+
+**Il problema.** Lo standard HTML ("report an exception") dà a
+`window.onerror` e all'`ErrorEvent` il file, la riga e la colonna dell'errore,
+e i siti li usano per segnalare i propri errori (Sentry e simili). Boa le
+conosce (le salva nello stack di ogni errore), ma solo per uso interno.
+Allo stesso modo, prima di lanciare `unhandledrejection` lo standard legge se
+la promise ha ricevuto un gestore (`[[PromiseIsHandled]]`) e il suo motivo,
+che in Boa non erano leggibili da fuori (Iris B4, passo 6).
+
+**La correzione.** `source_positions()` dà le posizioni dei frame, dal più interno,
+di script e moduli con un percorso: per un oggetto `Error` dove è stato
+creato, come fanno i browser, per ogni altro valore dove è stato lanciato.
+`rejection_reason()` e `is_handled()` leggono i due campi della promise.
+
+Boa segnava la posizione solo di chiamate, accessi alle proprietà,
+assegnamenti e `throw`: un nome non definito (`undefined_variable;`) al primo
+livello di uno script non aveva posizione, e dentro una funzione prendeva
+l'inizio del corpo. In `src/bytecompiler/statement/mod.rs` ogni istruzione
+fatta di un'espressione segna la sua posizione (una voce in più nella mappa
+del codice per istruzione, nessuna istruzione macchina in più). Nessun
+`unsafe`. Test in
+`packages/blitz-vibey-script/tests/error_reporting.rs`.

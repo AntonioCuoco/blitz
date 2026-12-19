@@ -516,6 +516,38 @@ impl JsError {
         }
     }
 
+    /// Iris patch: where in the source code the error comes from, for the
+    /// HTML standard's "report an exception" (`ErrorEvent.filename`,
+    /// `lineno` and `colno`).
+    ///
+    /// The positions of the frames of scripts and modules with a path and a
+    /// known position, innermost first. For an `Error` object they are
+    /// those of where it was created, as browsers report it; for any other
+    /// thrown value, of where it was thrown. Frames of code without a path
+    /// of its own (`eval`, `JSON.parse`, native functions) are left out. At
+    /// most as many as the backtrace limit of the runtime.
+    #[must_use]
+    pub fn source_positions(&self) -> Vec<JsErrorSourcePosition> {
+        let from_error_object = match &self.inner {
+            Repr::Native(error) => source_positions_in(&error.stack.0),
+            Repr::Opaque(value) => value
+                .as_object()
+                .and_then(|object| {
+                    let error = object.downcast_ref::<Error>()?;
+                    Some(source_positions_in(&error.stack.0))
+                })
+                .unwrap_or_default(),
+            Repr::Engine(_) => Vec::new(),
+        };
+        if !from_error_object.is_empty() {
+            return from_error_object;
+        }
+        self.backtrace
+            .as_ref()
+            .map(|backtrace| positions_innermost_first(backtrace.iter()))
+            .unwrap_or_default()
+    }
+
     /// Unwraps the inner error if this contains a native error.
     /// Otherwise, inspects the opaque error and tries to extract the
     /// necessary information to construct a native error similar to the provided
@@ -820,6 +852,48 @@ impl JsError {
     pub(crate) const fn is_catchable(&self) -> bool {
         self.as_engine().is_none()
     }
+}
+
+/// Iris patch: a position in a script or module, see
+/// [`JsError::source_positions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsErrorSourcePosition {
+    /// The path the source was given (for a page, the script's URL).
+    pub path: String,
+    /// The line, counted from 1.
+    pub line: u32,
+    /// The column, counted from 1.
+    pub column: u32,
+}
+
+/// Iris patch: the positions in an error's stack, innermost first.
+fn source_positions_in(stack: &ErrorStack) -> Vec<JsErrorSourcePosition> {
+    match stack {
+        ErrorStack::Backtrace(backtrace) => positions_innermost_first(backtrace.iter()),
+        ErrorStack::Position(entry) => positions_innermost_first(std::iter::once(entry)),
+    }
+}
+
+/// Iris patch: the bytecode frames (stored outermost first) of scripts and
+/// modules with a path and a known position, innermost first.
+fn positions_innermost_first<'a>(
+    entries: impl DoubleEndedIterator<Item = &'a ShadowEntry>,
+) -> Vec<JsErrorSourcePosition> {
+    entries.rev().filter_map(|entry| {
+        let ShadowEntry::Bytecode { pc, source_info } = entry else {
+            return None;
+        };
+        let crate::vm::source_info::SourcePath::Path(path) = source_info.map().path() else {
+            return None;
+        };
+        let position = source_info.map().find(*pc)?;
+        Some(JsErrorSourcePosition {
+            path: path.display().to_string(),
+            line: position.line_number(),
+            column: position.column_number(),
+        })
+    })
+    .collect()
 }
 
 impl From<boa_parser::Error> for JsError {

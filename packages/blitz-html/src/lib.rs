@@ -5,4 +5,5 @@ mod html_sink;
 
 pub use html_document::HtmlDocument;
 pub use html_sink::DocumentHtmlParser;
+pub use html_sink::ScriptStartLines;
 pub use html_sink::HtmlProvider;

@@ -60,6 +60,9 @@ pub struct ScriptDocument {
     /// When the JavaScript heap is next collected to free the detached trees
     /// script no longer holds (see [`Self::collect_detached_nodes`])
     collection_schedule: crate::wrapped_trees::CollectionSchedule,
+    /// The line of the HTML on which each `<script>` of the parser starts,
+    /// for the lines of the errors of inline scripts
+    script_start_lines: blitz_html::ScriptStartLines,
 }
 
 /// How often [`poll`](Document::poll) frees unreachable detached trees: often
@@ -83,11 +86,12 @@ impl ScriptDocument {
         let document_url = config.base_url.as_deref().and_then(|u| Url::parse(u).ok());
         let mut doc = BaseDocument::new(config);
         let mut mutr = doc.mutate();
-        DocumentHtmlParser::parse_into_mutator(&mut mutr, html);
+        let script_start_lines = DocumentHtmlParser::parse_into_mutator_with_script_lines(&mut mutr, html);
         drop(mutr);
 
         let resource_base = Some(doc.base_url().clone()).filter(|url| url.scheme() != "data");
         let mut document = Self::from_base_document_at(doc, document_url.or_else(|| resource_base.clone()));
+        document.script_start_lines = script_start_lines;
         if let Some(base) = resource_base {
             document.base_url = Some(base.clone());
             document.runtime.ctx.state.borrow_mut().base_url = Some(base);
@@ -141,7 +145,19 @@ impl ScriptDocument {
             timer_thread_enabled: true,
             last_detached_sweep: None,
             collection_schedule: Default::default(),
+            script_start_lines: Default::default(),
         }
+    }
+
+    /// Give the line of the HTML on which each `<script>` starts, for a
+    /// document parsed by the embedder (see
+    /// [`blitz_html::HtmlDocument::from_html_with_script_lines`]): the lines
+    /// of the errors of its inline scripts then count from the start of the
+    /// document, as in browsers. [`from_html`](Self::from_html) does it
+    /// already.
+    pub fn with_script_start_lines(mut self, script_start_lines: blitz_html::ScriptStartLines) -> Self {
+        self.script_start_lines = script_start_lines;
+        self
     }
 
     /// Disable the background timer thread which wakes the event loop (via the
@@ -259,7 +275,10 @@ impl ScriptDocument {
                     };
                     (code, Some(url))
                 }
-                None => (script.inline_text, None),
+                None => {
+                    let start_line = self.script_start_lines.get(&script.node_id).copied();
+                    (crate::runtime::errors::inline_script_at_its_line(script.inline_text, start_line), None)
+                }
             };
 
             if script.is_module {
@@ -267,11 +286,10 @@ impl ScriptDocument {
                 let module_url = url.or_else(|| self.base_url.clone());
                 self.runtime.run_parser_script(|runtime| runtime.eval_module(&code, module_url.as_ref()));
             } else {
-                let description = url
-                    .as_ref()
-                    .map(Url::as_str)
-                    .unwrap_or("<inline script>")
-                    .to_string();
+                let description = match &url {
+                    Some(url) => url.to_string(),
+                    None => crate::runtime::errors::inline_script_name(&self.runtime.ctx),
+                };
                 let previous = self.runtime.set_current_script(Some(script.node_id));
                 self.runtime.run_parser_script(|runtime| runtime.eval(&code, &description));
                 self.runtime.set_current_script(previous);
@@ -280,7 +298,11 @@ impl ScriptDocument {
 
         self.runtime
             .set_ready_state(crate::state::ReadyState::Interactive);
+        // `DOMContentLoaded` and `load` are tasks queued at the end of
+        // parsing: the `unhandledrejection` tasks the scripts queued come first
+        self.runtime.run_promise_rejection_tasks();
         self.runtime.dispatch_document_event("DOMContentLoaded");
+        self.runtime.run_promise_rejection_tasks();
         self.load_event_waiting = true;
         self.fire_load_event_when_ready();
 
@@ -714,8 +736,12 @@ impl Document for ScriptDocument {
         ran |= self.runtime.deliver_network_responses();
         // Inserted scripts whose source arrived, each a task of its own
         ran |= self.runtime.run_inserted_scripts();
+        // `unhandledrejection` and `rejectionhandled`, from the tasks queued
+        // by the microtask checkpoints so far
+        ran |= self.runtime.run_promise_rejection_tasks();
         ran |= self.fire_load_event_when_ready();
         ran |= self.runtime.run_due_timers();
+        ran |= self.runtime.run_promise_rejection_tasks();
         // Canvas pixels drawn by scripts become visible
         ran |= crate::runtime::canvas::flush(&self.runtime.ctx);
         ran |= self.runtime.fire_link_loads();

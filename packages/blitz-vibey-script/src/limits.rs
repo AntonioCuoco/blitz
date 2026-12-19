@@ -8,9 +8,16 @@
 //! strings, template literals and comments (regular expression literals are not
 //! recognised; the limit is far above anything real code needs).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use boa_engine::builtins::promise::{OperationType, Promise};
 use boa_engine::context::HostHooks;
+use boa_engine::object::JsObject;
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString};
+
+use crate::promise_rejections::PromiseRejections;
 
 /// The deepest bracket nesting accepted in scripts and JSON.
 pub(crate) const MAX_NESTING: usize = 1000;
@@ -25,12 +32,35 @@ pub(crate) fn check_source(code: &str) -> Result<(), JsError> {
     Ok(())
 }
 
-/// Host hooks that apply [`check_source`] to code compiled at runtime from
-/// strings: `eval(…)`, `new Function(…)` and `setTimeout("…")`. Without them a
-/// page could hand Boa's recursive parser deeply nested code through `eval`.
-pub(crate) struct PageHooks;
+/// The page's host hooks:
+/// - they apply [`check_source`] to code compiled at runtime from strings:
+///   `eval(…)`, `new Function(…)` and `setTimeout("…")`. Without them a page
+///   could hand Boa's recursive parser deeply nested code through `eval`;
+/// - they track the promises rejected without a handler, for
+///   `unhandledrejection` and `rejectionhandled` (see
+///   [`crate::promise_rejections`]).
+#[derive(Default)]
+pub(crate) struct PageHooks {
+    pub(crate) promise_rejections: Rc<RefCell<PromiseRejections>>,
+}
 
 impl HostHooks for PageHooks {
+    fn promise_rejection_tracker(
+        &self,
+        promise: &JsObject<Promise>,
+        operation: OperationType,
+        _context: &mut Context,
+    ) {
+        // Nothing holds the list while script runs; never panic if it did
+        let Ok(mut rejections) = self.promise_rejections.try_borrow_mut() else {
+            return;
+        };
+        match operation {
+            OperationType::Reject => rejections.rejected(promise),
+            OperationType::Handle => rejections.handled(promise),
+        }
+    }
+
     fn ensure_can_compile_strings(
         &self,
         _realm: Realm,
@@ -138,7 +168,7 @@ mod tests {
     #[test]
     fn eval_and_function_are_checked_too() {
         let mut context = boa_engine::Context::builder()
-            .host_hooks(std::rc::Rc::new(PageHooks))
+            .host_hooks(std::rc::Rc::new(PageHooks::default()))
             .build()
             .unwrap();
         let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));

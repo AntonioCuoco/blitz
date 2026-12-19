@@ -361,3 +361,21 @@ fn scripts_written_by_document_write_run_before_the_next_parser_script() {
     doc.poll(None);
     assert_eq!(eval(&mut doc, "String(document.getElementById('late'))"), "null");
 }
+
+#[test]
+fn an_async_script_written_by_document_write_does_not_block_the_parser() {
+    let (mut doc, held) = page_with(
+        r#"<html><body>
+           <script>
+             globalThis.log = [1];
+             document.write('<script async src="slow.js"><\/script>');
+           </script>
+           <script>log.push(2)</script>
+         </body></html>"#,
+    );
+    assert_eq!(log(&mut doc), "1,2", "the next parser script does not wait");
+    assert_eq!(held.urls(), ["/slow.js"]);
+    held.answer("/slow.js", Ok("log.push(3)"));
+    doc.poll(None);
+    assert_eq!(log(&mut doc), "1,2,3");
+}

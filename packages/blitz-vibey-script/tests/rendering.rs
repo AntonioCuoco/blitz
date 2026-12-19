@@ -218,8 +218,9 @@ fn resize_observers_go_deeper_in_the_same_frame_and_report_what_is_left() {
     );
     doc.advance_clock_to(doc.clock_now() + Duration::from_millis(20));
     doc.update_the_rendering();
+    // The page cancelled the error event: the console does not get it
     let errors = doc.take_js_errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
         eval(&mut doc, "log.join(' | ')"),
         "round 1: outer | inner observer: 50 | inner observer: 60"

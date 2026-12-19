@@ -5,6 +5,8 @@ use html5ever::tokenizer::TokenizerOpts;
 use html5ever::tree_builder::TreeBuilderOpts;
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use blitz_dom::node::Attribute;
 use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId};
@@ -62,7 +64,20 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// Parsing a whole document (not `innerHTML`): its first `<base href>`
     /// sets the document's base URL. `None` once a `<base>` has been seen.
     base_pending: Cell<Option<bool>>,
+
+    /// The line of the source the tokenizer is at (counted from 1).
+    current_line: Cell<u64>,
+
+    /// The line each `<script>` element starts at, for the positions of the
+    /// errors of inline scripts, which browsers count from the start of the
+    /// document (see [`ScriptStartLines`]).
+    script_lines: Rc<RefCell<ScriptStartLines>>,
 }
+
+/// The line of the document (counted from 1) on which each `<script>`
+/// element made by the parser starts: the text of an inline script starts on
+/// the line where its start tag ends.
+pub type ScriptStartLines = HashMap<NodeId, u32>;
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     #[track_caller]
@@ -96,6 +111,8 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             is_xml: false,
             depths: RefCell::new(std::collections::HashMap::new()),
             base_pending: Cell::new(Some(false)),
+            current_line: Cell::new(1),
+            script_lines: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -114,6 +131,15 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     }
 
     pub fn parse_into_mutator<'a, 'd>(mutr: &'a mut DocumentMutator<'d>, html: &str) {
+        Self::parse_into_mutator_with_script_lines(mutr, html);
+    }
+
+    /// Like [`parse_into_mutator`](Self::parse_into_mutator), and return the
+    /// line on which each `<script>` element starts (empty for XHTML).
+    pub fn parse_into_mutator_with_script_lines<'a, 'd>(
+        mutr: &'a mut DocumentMutator<'d>,
+        html: &str,
+    ) -> ScriptStartLines {
         let is_xhtml_doc = html.starts_with("<?xml")
             || html.starts_with("<!DOCTYPE") && {
                 let first_line = html.lines().next().unwrap();
@@ -123,11 +149,13 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
 
         if is_xhtml_doc {
             Self::parse_xml_into_mutator(mutr, html);
+            ScriptStartLines::new()
         } else {
             // Parse as HTML
             let mut sink = DocumentHtmlParser::new(mutr);
             sink.is_xml = false;
             sink.base_pending.set(Some(true));
+            let script_lines = Rc::clone(&sink.script_lines);
             let opts = ParseOpts {
                 tokenizer: TokenizerOpts::default(),
                 tree_builder: TreeBuilderOpts {
@@ -142,6 +170,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
                 .from_utf8()
                 .read_from(&mut html.as_bytes())
                 .unwrap();
+            script_lines.take()
         }
     }
 
@@ -215,6 +244,10 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         self.errors.borrow_mut().push(msg);
     }
 
+    fn set_current_line(&self, line_number: u64) {
+        self.current_line.set(line_number);
+    }
+
     fn get_document(&self) -> Self::Handle {
         self.document_mutator.borrow().doc.root_node().id
     }
@@ -244,8 +277,14 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
                 mutr.doc.set_base_url(url.as_str());
             }
         }
+        let is_script = name.local == html5ever::local_name!("script");
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
-        self.mutr().create_element(name, attrs)
+        let id = self.mutr().create_element(name, attrs);
+        if is_script {
+            let line = u32::try_from(self.current_line.get()).unwrap_or(u32::MAX);
+            self.script_lines.borrow_mut().insert(id, line);
+        }
+        id
     }
 
     fn create_comment(&self, text: StrTendril) -> Self::Handle {

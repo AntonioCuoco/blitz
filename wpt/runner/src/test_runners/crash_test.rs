@@ -18,10 +18,10 @@ pub fn process_crash_test(
     html: &str,
     flags: TestFlags,
 ) -> SubtestCounts {
-    let mut document = parse_and_resolve_document(ctx, html, relative_path);
+    let (mut document, script_start_lines) = parse_and_resolve_document(ctx, html, relative_path);
 
     if flags.contains(TestFlags::USES_SCRIPT) {
-        let mut script_document = run_document_scripts(ctx, document);
+        let mut script_document = run_document_scripts(ctx, document, script_start_lines);
 
         // Run JS timers due within a short budget, re-resolving in between
         // (crashes are often triggered by post-load DOM/style mutation)

@@ -15,7 +15,6 @@ use url::Url;
 use crate::fetch::ScriptFetcher;
 use crate::state::{ConsoleLevel, DomCtx, ReadyState};
 use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
-use events::report_js_error;
 use modules::BlitzModuleLoader;
 
 pub(crate) mod bootstrap;
@@ -23,6 +22,7 @@ pub(crate) mod canvas;
 mod compression;
 pub(crate) mod wasm;
 mod css;
+pub(crate) mod errors;
 pub(crate) mod event_loop;
 mod events;
 mod fetch;
@@ -97,6 +97,7 @@ impl ScriptRuntime {
         {
             let mut state = ctx.state.borrow_mut();
             state.base_url = base_url.cloned();
+            state.document_url = base_url.cloned();
             state.fetcher = Some(fetcher);
         }
         // Share the runtime's clock with boa so that `Date` observes the same
@@ -104,7 +105,9 @@ impl ScriptRuntime {
         let clock = ctx.state.borrow().clock.clone();
         let mut context = Context::builder()
             .job_executor(jobs.clone())
-            .host_hooks(Rc::new(crate::limits::PageHooks))
+            .host_hooks(Rc::new(crate::limits::PageHooks {
+                promise_rejections: Rc::clone(&ctx.state.borrow().promise_rejections),
+            }))
             .module_loader(module_loader.clone())
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
             .build()
@@ -190,9 +193,11 @@ impl ScriptRuntime {
         // The description (the script's URL, or "<inline script>") names the
         // source in error stacks, which otherwise say "unknown".
         let source = Source::from_reader(code.as_bytes(), Some(std::path::Path::new(description)));
+        // A classic script of another origin: its errors are muted
+        errors::remember_if_muted(&self.ctx, description);
         let evaluated = crate::limits::check_source(code).and_then(|()| self.context.eval(source));
         if let Err(error) = evaluated {
-            report_js_error(&self.ctx, &mut self.context, description, &error);
+            errors::report_exception(&self.ctx, &mut self.context, description, &error, Some(description));
         }
     }
 

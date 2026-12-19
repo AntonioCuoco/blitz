@@ -112,6 +112,24 @@
         defineEventClass("ErrorEvent", Event, {
             message: "", filename: "", lineno: 0, colno: 0, error: undefined,
         });
+        // `promise` is a required member of its init dictionary
+        const PromiseRejectionEvent = class extends Event {
+            constructor(type, init) {
+                if (arguments.length < 2) {
+                    throw new TypeError(`Failed to construct 'PromiseRejectionEvent': 2 arguments required, but only ${arguments.length} present.`);
+                }
+                const options = init == null ? {} : Object(init);
+                const promise = options.promise;
+                if (promise === undefined) {
+                    throw new TypeError("Failed to construct 'PromiseRejectionEvent': Failed to read the 'promise' property from 'PromiseRejectionEventInit': Required member is undefined.");
+                }
+                super(type, init);
+                Object.defineProperty(this, "promise", { value: Object(promise), writable: true, configurable: true });
+                Object.defineProperty(this, "reason", { value: options.reason, writable: true, configurable: true });
+            }
+        };
+        Object.defineProperty(PromiseRejectionEvent, "name", { value: "PromiseRejectionEvent" });
+        globalThis.PromiseRejectionEvent = PromiseRejectionEvent;
         defineEventClass("PopStateEvent", Event, { state: null });
         defineEventClass("HashChangeEvent", Event, { oldURL: "", newURL: "" });
         defineEventClass("SubmitEvent", Event, { submitter: null });

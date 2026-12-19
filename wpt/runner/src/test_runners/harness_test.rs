@@ -96,6 +96,10 @@ impl WptScriptFetcher {
 
 impl ScriptFetcher for WptScriptFetcher {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
+        // `data:` scripts carry their source, as in the embedders
+        if url.scheme() == "data" {
+            return blitz_vibey_script::DefaultScriptFetcher.fetch(url);
+        }
         let mut path = url.path();
         if path.ends_with("/resources/testharnessreport.js") {
             return Ok(TESTHARNESSREPORT_JS.to_string());
@@ -122,8 +126,8 @@ pub fn process_harness_test(
     html: &str,
     relative_path: &str,
 ) -> (TestStatus, SubtestCounts, Vec<SubtestResult>) {
-    let document = parse_and_resolve_document(ctx, html, relative_path);
-    let mut document = run_document_scripts(ctx, document);
+    let (document, script_start_lines) = parse_and_resolve_document(ctx, html, relative_path);
+    let mut document = run_document_scripts(ctx, document, script_start_lines);
 
     // Pump timers until the harness reports results (or the timeout expires).
     // Synchronous tests complete during `execute_scripts` (testharness completes

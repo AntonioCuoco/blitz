@@ -195,7 +195,11 @@ fn prepare_script(ctx: &DomCtx, id: NodeId, context: &mut Context, inline_classi
         (PreparedKind::Classic, None) if inline_classic == InlineClassicScripts::RunNow => {
             run_inline_classic_script_now(ctx, id, &script.text, context);
         }
-        (_, src) if written => prepare_written_script(ctx, id, kind, src, script.text, context),
+        // An external `async` script written by the parser does not block
+        // it: it runs as soon as it arrives, like an inserted one
+        (_, src) if written && !(src.is_some() && script.has_async_attribute) => {
+            prepare_written_script(ctx, id, kind, src, script.text, context);
+        }
         (PreparedKind::Classic | PreparedKind::ImportMap, None) => {
             queue_prepared_script(ctx, prepared(Ok(script.text)), ExecutionOrder::AsSoonAsPossible);
         }
@@ -309,11 +313,12 @@ fn resolve_script_url(ctx: &DomCtx, src: &str) -> Result<Url, String> {
 /// Run an inline classic script inside the insertion that connected it
 fn run_inline_classic_script_now(ctx: &DomCtx, id: NodeId, text: &str, context: &mut Context) {
     let previous = ctx.state.borrow_mut().current_script.replace(id);
-    let source = boa_engine::Source::from_reader(text.as_bytes(), Some(std::path::Path::new("<inserted script>")));
+    let name = super::errors::inline_script_name(ctx);
+    let source = boa_engine::Source::from_reader(text.as_bytes(), Some(std::path::Path::new(&name)));
     let result = crate::limits::check_source(text).and_then(|()| context.eval(source));
     ctx.state.borrow_mut().current_script = previous;
     if let Err(error) = result {
-        super::events::report_js_error(ctx, context, "<inserted script>", &error);
+        super::errors::report_exception(ctx, context, &name, &error, Some(&name));
     }
 }
 
@@ -395,7 +400,10 @@ impl ScriptRuntime {
                 self.eval_module(&code, base.as_ref());
             }
             PreparedKind::Classic => {
-                let description = script.url.as_ref().map(Url::as_str).unwrap_or("<inserted script>").to_string();
+                let description = match &script.url {
+                    Some(url) => url.to_string(),
+                    None => super::errors::inline_script_name(&self.ctx),
+                };
                 let previous = self.set_current_script(Some(script.node));
                 self.eval_internal(&code, &description);
                 self.set_current_script(previous);

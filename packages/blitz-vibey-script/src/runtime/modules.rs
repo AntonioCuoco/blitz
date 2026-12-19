@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
+use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::{
     Context, JsError, JsNativeError, JsResult, JsString, NativeFunction, Source, js_string,
@@ -149,6 +150,24 @@ impl ModuleLoader for BlitzModuleLoader {
 }
 
 impl ScriptRuntime {
+    /// Perform a microtask checkpoint and return the state of `promise`, a
+    /// promise of the engine whose rejection is reported here as an `error`
+    /// event, never as `unhandledrejection` (see
+    /// [`PromiseRejections::handle_in_engine`](crate::promise_rejections::PromiseRejections::handle_in_engine)).
+    fn settle_engine_promise(&mut self, promise: &JsPromise, description: &str) -> PromiseState {
+        let object = crate::promise_rejections::promise_object(promise);
+        let rejections = Rc::clone(&self.ctx.state.borrow().promise_rejections);
+        if let Some(object) = &object {
+            rejections.borrow_mut().handle_in_engine(object);
+        }
+        self.perform_microtask_checkpoint(description);
+        let state = promise.state();
+        if let Some(object) = &object {
+            rejections.borrow_mut().done_handling_in_engine(object);
+        }
+        state
+    }
+
     /// Evaluate an ES module script: parse it, load its imports (via the module
     /// loader), then link and evaluate it. Uncaught errors are logged (but not
     /// propagated), matching [`eval`](Self::eval).
@@ -182,8 +201,7 @@ impl ScriptRuntime {
         // and panics ("`then` cannot fail for a native `JsPromise`") when the
         // page has replaced `Promise` (polyfills such as core-js do).
         let loaded = module.load(&mut self.context);
-        self.perform_microtask_checkpoint(&description);
-        match loaded.state() {
+        match self.settle_engine_promise(&loaded, &description) {
             PromiseState::Fulfilled(_) => {}
             PromiseState::Rejected(reason) => {
                 report_js_error(&self.ctx, &mut self.context, &description, &JsError::from_opaque(reason));
@@ -206,8 +224,7 @@ impl ScriptRuntime {
                 return;
             }
         };
-        self.perform_microtask_checkpoint(&description);
-        if let PromiseState::Rejected(reason) = promise.state() {
+        if let PromiseState::Rejected(reason) = self.settle_engine_promise(&promise, &description) {
             report_js_error(
                 &self.ctx,
                 &mut self.context,

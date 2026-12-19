@@ -178,8 +178,7 @@ fn errors_of_a_string_handler_reach_the_error_listeners() {
         &mut doc,
         "globalThis.log = [];
          addEventListener('error', (event) => {
-             // The event becomes an `ErrorEvent` with file and line at step 6
-             log.push('error: ' + (event.error && event.error.message));
+             log.push('error: ' + (event instanceof ErrorEvent) + ' ' + (event.error && event.error.message));
              event.preventDefault();
          });
          setTimeout(\"throw new Error('from code')\", 0);
@@ -187,10 +186,11 @@ fn errors_of_a_string_handler_reach_the_error_listeners() {
          setTimeout(() => log.push('next timer'), 0);",
     );
     run_timers_for(&mut doc, Duration::from_millis(50));
+    // Both events were cancelled: the console gets neither
     let errors = doc.take_js_errors();
-    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
     let log = eval(&mut doc, "log.join('|')");
-    assert!(log.starts_with("error: from code|error: "), "{log}");
+    assert!(log.starts_with("error: true from code|error: true "), "{log}");
     assert!(log.ends_with("|next timer"), "{log}");
 }
 

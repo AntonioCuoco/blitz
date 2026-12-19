@@ -947,8 +947,10 @@ fn uncaught_errors_fire_window_error_event() {
     doc.execute_scripts();
     let errors = doc.take_js_errors();
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors[0].contains("TypeError"), "{errors:?}");
-    assert!(errors[1].contains("from handler"), "{errors:?}");
+    // The error of the handler is reported while the event is dispatched;
+    // the TypeError after it, as nobody cancelled its event
+    assert!(errors[0].contains("from handler"), "{errors:?}");
+    assert!(errors[1].contains("TypeError"), "{errors:?}");
     let out = text_of_selector(&doc, "#out");
     assert!(
         out.starts_with("[error:") && out.contains(":true][onerror:") && out.ends_with("[after]"),

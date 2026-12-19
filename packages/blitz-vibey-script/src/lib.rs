@@ -44,6 +44,7 @@ mod jobs;
 mod limits;
 mod memory;
 mod network;
+mod promise_rejections;
 mod runtime;
 mod state;
 mod timers;

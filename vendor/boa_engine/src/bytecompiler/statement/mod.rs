@@ -88,13 +88,17 @@ impl ByteCompiler<'_> {
             }
             Statement::Try(t) => self.compile_try(t, use_expr),
             Statement::Expression(expr) => {
+                // Iris patch: the position of the statement, for the errors
+                // of what has no position of its own (a name that is not
+                // defined: `undefined_variable;`), see PATCH.md
+                let mut compiler = self.position_guard(expr);
                 if use_expr {
-                    let value = self.register_allocator.alloc();
-                    self.compile_expr(expr, &value);
-                    self.bytecode.emit_set_accumulator(value.variable());
-                    self.register_allocator.dealloc(value);
+                    let value = compiler.register_allocator.alloc();
+                    compiler.compile_expr(expr, &value);
+                    compiler.bytecode.emit_set_accumulator(value.variable());
+                    compiler.register_allocator.dealloc(value);
                 } else {
-                    self.compile_expr_for_side_effects(expr);
+                    compiler.compile_expr_for_side_effects(expr);
                 }
             }
             Statement::With(with) => self.compile_with(with, use_expr),

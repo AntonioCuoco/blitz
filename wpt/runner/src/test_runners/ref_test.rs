@@ -215,13 +215,13 @@ fn render_html_to_buffer(
     out_path: &Path,
     html: &str,
 ) {
-    let mut document = parse_and_resolve_document(ctx, html, relative_path);
+    let (mut document, script_start_lines) = parse_and_resolve_document(ctx, html, relative_path);
 
     if document_has_scripts(&document) {
         // The document contains scripts, so it (probably) requires JavaScript
         // to render correctly: upgrade it to a `ScriptDocument` (without
         // reparsing) and execute its scripts before rendering.
-        let mut script_document = run_document_scripts(ctx, document);
+        let mut script_document = run_document_scripts(ctx, document, script_start_lines);
         wait_for_screenshot_ready(&mut script_document);
         for error in script_document.take_js_errors() {
             warn!("{relative_path}: {error}");

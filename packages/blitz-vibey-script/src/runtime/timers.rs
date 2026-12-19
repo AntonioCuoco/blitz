@@ -32,6 +32,7 @@ impl ScriptRuntime {
             if !state.pending_link_loads.is_empty()
                 || !state.net_inbox.lock().unwrap().is_empty()
                 || state.inserted_scripts.has_work_now()
+                || state.promise_rejections.borrow().waiting_tasks() > 0
             {
                 return Some(state.clock.now());
             }
