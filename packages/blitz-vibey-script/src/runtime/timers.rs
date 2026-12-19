@@ -11,7 +11,7 @@ use super::events::report_js_error;
 use crate::dom::dom_ctx;
 use crate::state::DomCtx;
 use crate::timers::{
-    DueTimer, TimerHandler, TimerKind, timeout_from_webidl_long, timer_id_from_webidl_long,
+    DueTimer, TimerHandler, TimerKind, positive_id_from_webidl_long, timeout_from_webidl_long,
 };
 
 /// The most timers run in one round: a page which sets thousands of timers
@@ -23,18 +23,21 @@ const MAX_TIMERS_PER_ROUND: usize = 256;
 const TIMER_CODE_DESCRIPTION: &str = "<timer code>";
 
 impl ScriptRuntime {
-    /// The deadline of the soonest pending timer (if any)
-    /// (or now, if `<link>` `load` events, a rendering update or network
-    /// responses are due)
+    /// When the event loop next has something to do: the soonest timer
+    /// round or rendering update (or now, if `<link>` `load` events or
+    /// network responses are due)
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
-        let state = self.ctx.state.borrow();
-        if !state.pending_link_loads.is_empty()
-            || state.rendering.update_due()
-            || !state.net_inbox.lock().unwrap().is_empty()
-        {
-            return Some(state.clock.now());
+        let timers = {
+            let state = self.ctx.state.borrow();
+            if !state.pending_link_loads.is_empty() || !state.net_inbox.lock().unwrap().is_empty() {
+                return Some(state.clock.now());
+            }
+            state.timers.next_round(state.rendering.page_hidden)
+        };
+        match (timers, self.next_rendering_update()) {
+            (Some(timers), Some(rendering)) => Some(timers.min(rendering)),
+            (timers, rendering) => timers.or(rendering),
         }
-        state.timers.next_deadline()
     }
 
     /// Run the timers that are due now, in order of deadline and then of
@@ -42,10 +45,16 @@ impl ScriptRuntime {
     /// next round, and so do those past [`MAX_TIMERS_PER_ROUND`]. Returns
     /// `true` if any JavaScript was run.
     pub fn run_due_timers(&mut self) -> bool {
-        let (now, sequence_mark) = {
+        let (now, sequence_mark, page_hidden) = {
             let state = self.ctx.state.borrow();
-            (state.clock.now(), state.timers.sequence_mark())
+            let now = state.clock.now();
+            let page_hidden = state.rendering.page_hidden;
+            if state.timers.next_round(page_hidden).is_none_or(|round| round > now) {
+                return false;
+            }
+            (now, state.timers.sequence_mark(), page_hidden)
         };
+        self.ctx.state.borrow_mut().timers.note_round(now, page_hidden);
         let mut ran = false;
         for _ in 0..MAX_TIMERS_PER_ROUND {
             let Some(timer) = self.ctx.state.borrow_mut().timers.take_next_due(now, sequence_mark) else {
@@ -66,10 +75,7 @@ impl ScriptRuntime {
 /// report what it throws, perform the microtask checkpoint (whose microtasks
 /// are tasks of their own, at nesting level 0), then set an interval again.
 fn run_timer_task(ctx: &DomCtx, context: &mut Context, timer: &DueTimer) {
-    let description = match timer.kind {
-        TimerKind::AnimationFrame => "requestAnimationFrame callback",
-        TimerKind::Timeout | TimerKind::Interval => "timer callback",
-    };
+    let description = "timer callback";
     ctx.state.borrow_mut().timers.set_running_task(Some(timer));
     match &timer.handler {
         TimerHandler::Function(callback) => {
@@ -153,33 +159,6 @@ pub(super) fn set_interval(
     add_timer(args, TimerKind::Interval, "setInterval", context)
 }
 
-pub(super) fn request_animation_frame(
-    _: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let Some(callback) = args
-        .first()
-        .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable())
-    else {
-        return Ok(JsValue::from(0));
-    };
-    // Approximate the next frame as ~16ms away
-    let timestamp = JsValue::from(16.0);
-    let mut state = ctx.state.borrow_mut();
-    let now = state.clock.now();
-    let id = state.timers.add(
-        now,
-        Duration::from_millis(16),
-        TimerKind::AnimationFrame,
-        TimerHandler::Function(callback),
-        vec![timestamp],
-    );
-    Ok(JsValue::from(id))
-}
-
 pub(super) fn clear_timer(
     _: &JsValue,
     args: &[JsValue],
@@ -190,7 +169,7 @@ pub(super) fn clear_timer(
         Some(value) => value.to_i32(context)?,
         None => return Ok(JsValue::undefined()),
     };
-    if let Some(id) = timer_id_from_webidl_long(id) {
+    if let Some(id) = positive_id_from_webidl_long(id) {
         ctx.state.borrow_mut().timers.remove(id);
     }
     Ok(JsValue::undefined())

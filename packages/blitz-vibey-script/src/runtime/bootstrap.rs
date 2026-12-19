@@ -148,9 +148,10 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         context,
         "requestAnimationFrame",
         1,
-        timers::request_animation_frame,
+        rendering::request_animation_frame,
     );
-    register_global_fn(context, "cancelAnimationFrame", 1, timers::clear_timer);
+    register_global_fn(context, "cancelAnimationFrame", 1, rendering::cancel_animation_frame);
+    register_global_fn(context, "__blitz_page_hidden", 0, rendering::page_hidden);
     register_global_fn(
         context,
         "addEventListener",

@@ -6,6 +6,14 @@
 use blitz_dom::{Document, DocumentConfig};
 use blitz_vibey_script::ScriptDocument;
 
+/// Wait a whole frame, then poll: rendering updates (layout observers,
+/// `matchMedia`, animation frame callbacks) run at most once per frame
+fn poll_next_frame(doc: &mut ScriptDocument) {
+    std::thread::sleep(std::time::Duration::from_millis(17));
+    doc.poll(None);
+}
+
+
 fn doc_from_html(html: &str) -> ScriptDocument {
     use blitz_traits::shell::{ColorScheme, Viewport};
     let mut doc = ScriptDocument::from_html(
@@ -203,13 +211,13 @@ fn layout_observers_nobody_holds_keep_working_on_targets_in_the_page() {
          }).observe(document.getElementById('box'));",
     );
     doc.collect_detached_nodes();
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     let mut first = messages(&mut doc);
     first.sort();
     assert_eq!(first, ["seen:true", "size:100"]);
     eval(&mut doc, "document.getElementById('box').style.width = '200px';");
     doc.collect_detached_nodes();
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["size:200"]);
 }
 
@@ -257,11 +265,11 @@ fn a_listened_media_list_nobody_holds_still_fires() {
          for (let i = 0; i < 100; i++) matchMedia('(min-width: ' + i + 'px)');",
     );
     // The lists take their first state
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     doc.collect_detached_nodes();
     doc.inner_mut()
         .set_viewport(Viewport::new(400, 50, 1.0, ColorScheme::Dark));
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     let mut fired = messages(&mut doc);
     fired.sort();
     assert_eq!(fired, ["dark:true", "wide:false"]);

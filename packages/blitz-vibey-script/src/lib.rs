@@ -29,6 +29,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+mod animation_frames;
 mod clock;
 mod compat;
 mod detached;

@@ -500,7 +500,8 @@
         });
     }
 
-    // The page is always shown and focused: Blitz renders a single, visible page
+    // The page is focused; it is hidden while its window is minimized
+    // (`ScriptDocument::set_page_visible`)
     {
         const documentProto = Object.getPrototypeOf(document);
         const define = (name, get) => {
@@ -508,8 +509,8 @@
                 Object.defineProperty(documentProto, name, { get, configurable: true });
             }
         };
-        define("visibilityState", () => "visible");
-        define("hidden", () => false);
+        define("visibilityState", () => (__blitz_page_hidden() ? "hidden" : "visible"));
+        define("hidden", () => __blitz_page_hidden());
         if (!("hasFocus" in documentProto)) {
             documentProto.hasFocus = function hasFocus() {
                 return true;
@@ -908,8 +909,11 @@
     }
 
     // `IntersectionObserver` and `ResizeObserver`, measured with
-    // `getBoundingClientRect`. Rust calls `__blitz_update_layout_observers`
-    // after the DOM or the viewport changed.
+    // `getBoundingClientRect`. After the DOM or the viewport changed, the
+    // rendering update (`runtime/rendering.rs`) asks for what each observer
+    // has to report (`__blitz_gather_resize_observations`,
+    // `__blitz_gather_intersection_observations`) and calls each observer's
+    // callback as a callback of its own, with a microtask checkpoint after it.
     //
     // As in browsers, an observer holds its targets weakly and each target
     // keeps its observers alive: an observed element that is removed and
@@ -1054,7 +1058,9 @@
                 const right = bounds.right + resolveMargin(m.right, bounds.width);
                 return rect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
             }
-            update() {
+            // The records since the last look, and the call that reports
+            // them (null if there are none)
+            gather() {
                 const rootBounds = this.#rootBounds();
                 const time = performance.now();
                 for (const [target, state] of this.#targets) {
@@ -1087,10 +1093,17 @@
                     });
                 }
                 const records = this.takeRecords();
-                if (records.length) this.#callback.call(this, records, this);
+                return records.length ? () => this.#callback.call(this, records, this) : null;
             }
         }
 
+        // The number of ancestors of `node`, through shadow roots: the
+        // `ResizeObserver` loop goes deeper at each round
+        const depthOf = (node) => {
+            let depth = 0;
+            for (let parent = node.parentNode || node.host; parent; parent = parent.parentNode || parent.host) depth++;
+            return depth;
+        };
         const boxSizes = (target) => {
             const box = target.getBoundingClientRect();
             const style = getComputedStyle(target);
@@ -1131,14 +1144,26 @@
                 this.#targets.clear();
                 unregisterLayoutObserver(this);
             }
-            update() {
+            // The size changes of the targets deeper than `depth`, and the
+            // call that reports them (null if there are none); `skipped`
+            // says whether shallower targets changed too, `shallowest` is
+            // the depth of the shallowest target reported
+            gather(depth) {
                 const entries = [];
+                let shallowest = Infinity;
+                let skipped = false;
                 for (const [target, state] of this.#targets) {
                     const sizes = target.isConnected
                         ? boxSizes(target)
                         : { border: { width: 0, height: 0 }, content: { width: 0, height: 0 }, padding: { top: 0, left: 0 } };
                     const observed = state.box === "border-box" ? sizes.border : sizes.content;
                     if (observed.width === state.width && observed.height === state.height) continue;
+                    const targetDepth = depthOf(target);
+                    if (targetDepth <= depth) {
+                        skipped = true;
+                        continue;
+                    }
+                    shallowest = Math.min(shallowest, targetDepth);
                     state.width = observed.width;
                     state.height = observed.height;
                     const size = (s) => Object.freeze([Object.freeze({ inlineSize: s.width, blockSize: s.height })]);
@@ -1153,27 +1178,61 @@
                         }),
                     });
                 }
-                if (entries.length) this.#callback.call(this, entries, this);
+                const deliver = entries.length ? () => this.#callback.call(this, entries, this) : null;
+                return { deliver, shallowest, skipped };
             }
         }
 
         globalThis.IntersectionObserver = IntersectionObserver;
         globalThis.ResizeObserver = ResizeObserver;
-        globalThis.__blitz_update_layout_observers = function () {
+        // The live layout observers, in the order they started observing
+        const liveLayoutObservers = () => {
+            const live = [];
             for (const ref of [...layoutObservers]) {
                 const observer = ref.deref();
-                if (!observer) {
-                    layoutObservers.delete(ref);
-                    continue;
-                }
+                if (observer) live.push(observer);
+                else layoutObservers.delete(ref);
+            }
+            return live;
+        };
+        // An observer whose measuring throws reports the error, and the
+        // others still look
+        const reportLater = (error) => queueMicrotask(() => {
+            throw error;
+        });
+        // `[calls, shallowest, skipped]` for the `ResizeObserver` round at `depth`
+        globalThis.__blitz_gather_resize_observations = function (depth) {
+            const calls = [];
+            let shallowest = Infinity;
+            let skipped = false;
+            for (const observer of liveLayoutObservers()) {
+                if (!(observer instanceof ResizeObserver)) continue;
                 try {
-                    observer.update();
+                    const gathered = observer.gather(depth);
+                    skipped ||= gathered.skipped;
+                    if (gathered.deliver) {
+                        calls.push(gathered.deliver);
+                        shallowest = Math.min(shallowest, gathered.shallowest);
+                    }
                 } catch (error) {
-                    queueMicrotask(() => {
-                        throw error;
-                    });
+                    reportLater(error);
                 }
             }
+            return [calls, shallowest, skipped];
+        };
+        // The calls of the `IntersectionObserver`s with records
+        globalThis.__blitz_gather_intersection_observations = function () {
+            const calls = [];
+            for (const observer of liveLayoutObservers()) {
+                if (!(observer instanceof IntersectionObserver)) continue;
+                try {
+                    const deliver = observer.gather();
+                    if (deliver) calls.push(deliver);
+                } catch (error) {
+                    reportLater(error);
+                }
+            }
+            return calls;
         };
     }
 

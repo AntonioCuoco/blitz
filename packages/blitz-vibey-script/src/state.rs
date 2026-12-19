@@ -99,8 +99,11 @@ pub(crate) struct RuntimeState {
     pub selection: Option<JsObject>,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
-    /// Pending timers (`setTimeout`/`setInterval`/`requestAnimationFrame`)
+    /// Pending timers (`setTimeout`/`setInterval`)
     pub timers: TimerQueue,
+    /// The callbacks waiting for the next rendering update
+    /// (`requestAnimationFrame`)
+    pub animation_frames: crate::animation_frames::AnimationFrameCallbacks,
     /// The clock driving timer deadlines and `Date`
     pub clock: ScriptClock,
     /// The pixels of `<canvas>` elements with a 2D context

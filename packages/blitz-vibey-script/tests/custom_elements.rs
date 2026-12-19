@@ -119,6 +119,24 @@ fn lifecycle_callbacks_follow_the_dom() {
 }
 
 #[test]
+fn define_upgrades_elements_whose_name_is_not_a_valid_selector() {
+    // "x-1.5" is a valid custom element name, but not a valid selector
+    let mut doc = doc_from_html(r#"<div id="host"></div>"#);
+    let sent = run(
+        &mut doc,
+        r#"
+        const waiting = document.createElement("x-1.5");
+        document.getElementById("host").appendChild(waiting);
+        customElements.define("x-1.5", class extends HTMLElement {
+            connectedCallback() { send("connected"); }
+        });
+        send(customElements.get("x-1.5") !== undefined);
+        "#,
+    );
+    assert_eq!(sent, ["connected", "true"]);
+}
+
+#[test]
 fn registry_validation_and_when_defined() {
     let mut doc = doc_from_html("<div></div>");
     let sent = run(

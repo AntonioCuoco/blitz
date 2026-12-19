@@ -1,6 +1,5 @@
-//! The list of active timers (`setTimeout`, `setInterval`, and for now
-//! `requestAnimationFrame`), as the HTML standard's "timer initialization
-//! steps" keep it (Iris B4, step 3; see `Event loop.md` in Iris).
+//! The list of active timers (`setTimeout`, `setInterval`), as the HTML
+//! standard's "timer initialization steps" keep it (Iris B4, step 3; see `Event loop.md` in Iris).
 //!
 //! Timers fall due in order of deadline, then of creation ("run steps after a
 //! timeout"): two timers with the same deadline run in the order they were
@@ -23,6 +22,10 @@ const MAX_UNCLAMPED_NESTING_LEVEL: u32 = 5;
 /// The shortest timeout of a deeply nested timer.
 const NESTED_TIMEOUT_MINIMUM: Duration = Duration::from_millis(4);
 
+/// How often the timers of a hidden page run, at most (as in Chrome for
+/// pages in the background).
+const HIDDEN_PAGE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
+
 /// What a timer runs: a function, or code to compile as a classic script
 /// (`setTimeout("code")`).
 #[derive(Clone)]
@@ -37,10 +40,6 @@ pub(crate) enum TimerKind {
     Timeout,
     /// Rescheduled after each run with the timeout it was set with.
     Interval,
-    /// A `requestAnimationFrame` callback, still a 16 ms timer until it gets
-    /// a list of its own (Iris B4, step 4). It is not a timer task: timers
-    /// it sets start again from nesting level 0.
-    AnimationFrame,
 }
 
 /// One active timer.
@@ -63,7 +62,6 @@ struct Timer {
 pub(crate) struct DueTimer {
     pub id: u32,
     pub sequence: u64,
-    pub kind: TimerKind,
     pub nesting_level: u32,
     pub handler: TimerHandler,
     pub args: Vec<JsValue>,
@@ -88,6 +86,8 @@ pub(crate) struct TimerQueue {
     /// if one is (the HTML standard's "currently running task is a task that
     /// was created by this algorithm").
     running_task_nesting_level: Option<u32>,
+    /// When the last round of timers ran while the page was hidden.
+    last_round_while_hidden: Option<Timestamp>,
 }
 
 impl TimerQueue {
@@ -102,10 +102,7 @@ impl TimerQueue {
         args: Vec<JsValue>,
     ) -> u32 {
         let id = self.unused_id();
-        let parent_nesting_level = match kind {
-            TimerKind::AnimationFrame => 0,
-            TimerKind::Timeout | TimerKind::Interval => self.running_task_nesting_level.unwrap_or(0),
-        };
+        let parent_nesting_level = self.running_task_nesting_level.unwrap_or(0);
         let timer = Timer {
             sequence: 0,
             deadline: now + clamped_timeout(timeout, parent_nesting_level),
@@ -138,6 +135,21 @@ impl TimerQueue {
         self.waiting.first().map(|(deadline, _, _)| *deadline)
     }
 
+    /// When the next round of timers may run: at the soonest deadline, but
+    /// on a hidden page no sooner than a second after the last round.
+    pub fn next_round(&self, page_hidden: bool) -> Option<Timestamp> {
+        let deadline = self.next_deadline()?;
+        match self.last_round_while_hidden {
+            Some(last) if page_hidden => Some(deadline.max(last + HIDDEN_PAGE_TIMER_INTERVAL)),
+            _ => Some(deadline),
+        }
+    }
+
+    /// A round of timers ran at `now`.
+    pub fn note_round(&mut self, now: Timestamp, page_hidden: bool) {
+        self.last_round_while_hidden = page_hidden.then_some(now);
+    }
+
     /// Take the timer that is due first at `now`, if it was set before
     /// `sequence_mark`. It stays active while it runs; call
     /// [`Self::finish`] when it has.
@@ -153,7 +165,6 @@ impl TimerQueue {
         Some(DueTimer {
             id,
             sequence,
-            kind: timer.kind,
             nesting_level: timer.nesting_level,
             handler: timer.handler.clone(),
             args: timer.args.clone(),
@@ -163,9 +174,7 @@ impl TimerQueue {
     /// The timer task `timer` starts (`Some`) or stops (`None`) running its
     /// callback: timers set meanwhile take their nesting level from it.
     pub fn set_running_task(&mut self, timer: Option<&DueTimer>) {
-        self.running_task_nesting_level = timer
-            .filter(|timer| timer.kind != TimerKind::AnimationFrame)
-            .map(|timer| timer.nesting_level);
+        self.running_task_nesting_level = timer.map(|timer| timer.nesting_level);
     }
 
     /// The timer `timer` has run: an interval is set again, unless its
@@ -239,9 +248,10 @@ pub(crate) fn timeout_from_webidl_long(timeout_ms: i32) -> Duration {
     Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0))
 }
 
-/// The id argument of `clearTimeout` and `clearInterval`, already converted
-/// as a WebIDL `long`: ids are positive, anything else names no timer.
-pub(crate) fn timer_id_from_webidl_long(id: i32) -> Option<u32> {
+/// The id argument of `clearTimeout`, `clearInterval` and
+/// `cancelAnimationFrame`, already converted as a WebIDL `long`: ids are
+/// positive, anything else names nothing.
+pub(crate) fn positive_id_from_webidl_long(id: i32) -> Option<u32> {
     u32::try_from(id).ok().filter(|id| *id > 0)
 }
 
@@ -334,15 +344,18 @@ mod tests {
     }
 
     #[test]
-    fn timers_set_outside_a_timer_task_start_from_level_zero() {
+    fn a_hidden_page_runs_its_timers_at_most_once_a_second() {
         let mut queue = TimerQueue::default();
-        let frame = queue.add(at_ms(0), Duration::ZERO, TimerKind::AnimationFrame, code(""), Vec::new());
-        let running = queue.take_next_due(at_ms(0), queue.sequence_mark()).unwrap();
-        assert_eq!(running.id, frame);
-        // An animation frame callback is not a timer task
-        queue.set_running_task(Some(&running));
-        assert_eq!(queue.running_task_nesting_level, None);
-        queue.set_running_task(None);
+        add_timeout(&mut queue, 0, 10);
+        assert_eq!(queue.next_round(true), Some(at_ms(10)));
+        run_round(&mut queue, 10);
+        queue.note_round(at_ms(10), true);
+        add_timeout(&mut queue, 10, 10);
+        assert_eq!(queue.next_round(true), Some(at_ms(1010)));
+        // Visible again: the deadline counts
+        assert_eq!(queue.next_round(false), Some(at_ms(20)));
+        queue.note_round(at_ms(20), false);
+        assert_eq!(queue.next_round(true), Some(at_ms(20)));
     }
 
     #[test]
@@ -402,10 +415,10 @@ mod tests {
 
     #[test]
     fn ids_that_are_not_positive_name_no_timer() {
-        assert_eq!(timer_id_from_webidl_long(0), None);
-        assert_eq!(timer_id_from_webidl_long(-1), None);
-        assert_eq!(timer_id_from_webidl_long(i32::MIN), None);
-        assert_eq!(timer_id_from_webidl_long(7), Some(7));
+        assert_eq!(positive_id_from_webidl_long(0), None);
+        assert_eq!(positive_id_from_webidl_long(-1), None);
+        assert_eq!(positive_id_from_webidl_long(i32::MIN), None);
+        assert_eq!(positive_id_from_webidl_long(7), Some(7));
     }
 
     #[test]

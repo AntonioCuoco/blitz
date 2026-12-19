@@ -8,6 +8,14 @@ use blitz_dom::{Document, DocumentConfig};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 use url::Url;
 
+/// Wait a whole frame, then poll: rendering updates (layout observers,
+/// `matchMedia`, animation frame callbacks) run at most once per frame
+fn poll_next_frame(doc: &mut ScriptDocument) {
+    std::thread::sleep(std::time::Duration::from_millis(17));
+    doc.poll(None);
+}
+
+
 fn doc_from_html(html: &str) -> ScriptDocument {
     let mut doc = ScriptDocument::from_html(html, DocumentConfig::default());
     doc.execute_scripts();
@@ -552,10 +560,10 @@ fn match_media_fires_change_when_the_viewport_changes() {
         tall.addListener(() => __blitz_send_message("tall changed"));
         "#,
     );
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), Vec::<String>::new());
     set_viewport(&mut doc, 400, 600, true);
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(
         messages(&mut doc),
         ["wide:false:(min-width: 700px)", "dark:true"]
@@ -704,15 +712,15 @@ fn intersection_observer_follows_layout_and_scrolling() {
     );
     // Observing schedules an update, so the embedder is asked to poll now
     assert!(doc.next_timer_deadline().is_some());
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["a:true:1", "b:false:0"]);
     // Nothing changed: no new notifications
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), Vec::<String>::new());
     // Scroll to the bottom: `a` leaves, `b` enters
     doc.inner_mut()
         .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 1600.0 });
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["a:false:0", "b:true:1"]);
 }
 
@@ -733,7 +741,7 @@ fn intersection_observer_reports_partial_ratios_and_thresholds() {
         }, { threshold: [0, 0.5, 1] }).observe(document.getElementById("half"));
         "#,
     );
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["0.5:100"]);
 }
 
@@ -758,15 +766,15 @@ fn resize_observer_reports_box_sizes_when_they_change() {
         }).observe(document.getElementById("box"));
         "#,
     );
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["100,50,10,124,74"]);
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), Vec::<String>::new());
     run(
         &mut doc,
         r#"document.getElementById("box").style.width = "200px";"#,
     );
-    doc.poll(None);
+    poll_next_frame(&mut doc);
     assert_eq!(messages(&mut doc), ["200,50,10,224,74"]);
 }
 

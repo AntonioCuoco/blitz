@@ -188,7 +188,11 @@
                 definitions.set(name, definition);
                 byConstructor.set(constructor, definition);
                 observe();
-                for (const element of document.querySelectorAll(name)) upgrade(element, definition);
+                // By local name, not by a selector made from the name: valid
+                // names such as "ce-1.5" are not valid selectors
+                for (const element of document.querySelectorAll("*")) {
+                    if (element.localName === name) upgrade(element, definition);
+                }
                 const waiting = whenDefinedPromises.get(name);
                 if (waiting) waiting.resolve(constructor);
             }

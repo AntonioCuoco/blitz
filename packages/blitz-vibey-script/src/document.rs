@@ -454,6 +454,63 @@ impl ScriptDocument {
         self.runtime.next_timer_deadline()
     }
 
+    /// The HTML standard's "update the rendering" (Iris B4, step 4): the
+    /// rendering steps script can observe, in the standard's order (see
+    /// `runtime/rendering.rs`). [`poll`](Document::poll) runs it once per
+    /// frame when something wants it; an embedder may also call it itself.
+    /// Returns `true` if any JavaScript was run.
+    pub fn update_the_rendering(&mut self) -> bool {
+        let now = self.clock_now();
+        let change = self.runtime.start_rendering_update(now);
+        let mut ran = self.runtime.run_resize_steps(change);
+        // `scroll` and the other events Blitz queued
+        ran |= self.dispatch_pending_events();
+        ran |= self.runtime.evaluate_media_queries(change);
+        // CSS animation and transition events: Blitz does not fire them yet
+        ran |= self.runtime.run_animation_frame_callbacks(now);
+        // Style and layout: resolved on demand by the observers below, and
+        // by the embedder before it paints
+        ran |= self.runtime.update_layout_observers();
+        if ran {
+            // The `<script>`s the callbacks inserted (see `runtime/scripts.rs`)
+            self.runtime.perform_microtask_checkpoint("rendering update");
+        }
+        ran
+    }
+
+    /// Show or hide the page (its window minimized or restored). A hidden
+    /// page gets no rendering updates, its timers run at most once a
+    /// second, and `document.visibilityState` says `"hidden"`; a change
+    /// fires `visibilitychange` at the document.
+    pub fn set_page_visible(&mut self, visible: bool) {
+        let changed = {
+            let mut state = self.runtime.ctx.state.borrow_mut();
+            std::mem::replace(&mut state.rendering.page_hidden, !visible) == visible
+        };
+        if changed {
+            self.runtime.dispatch_document_event("visibilitychange");
+        }
+    }
+
+    /// Whether the page is shown (see [`Self::set_page_visible`]).
+    pub fn page_visible(&self) -> bool {
+        !self.runtime.ctx.state.borrow().rendering.page_hidden
+    }
+
+    /// Dispatch the events queued on the document by scripts (e.g. focus
+    /// events from `element.focus()`) or by Blitz (`scroll`). Returns `true`
+    /// if there were any.
+    fn dispatch_pending_events(&mut self) -> bool {
+        if !self.inner.borrow().has_pending_events() {
+            return false;
+        }
+        let handler = ScriptEventHandler {
+            runtime: &mut self.runtime,
+        };
+        EventDriver::new(&mut self.inner, handler).flush_pending_events();
+        true
+    }
+
     /// Dispatch a synthetic DOM event (e.g. a click created with
     /// [`Node::synthetic_click_event`](blitz_dom::Node::synthetic_click_event))
     /// through the document's event driver. The event is exposed to JavaScript
@@ -624,6 +681,8 @@ impl Document for ScriptDocument {
             self.free_detached_nodes();
         }
 
+        self.runtime.remember_first_viewport();
+
         // Execute scripts on first poll if they haven't been run explicitly
         let mut ran = false;
         if !self.scripts_executed {
@@ -643,18 +702,14 @@ impl Document for ScriptDocument {
             self.runtime.perform_microtask_checkpoint("mutation observers");
         }
 
-        // `matchMedia` changes, `IntersectionObserver` and `ResizeObserver`
-        ran |= self.runtime.update_rendering();
+        // At most once per frame, when something wants it
+        if self.runtime.rendering_update_due() {
+            ran |= self.update_the_rendering();
+        }
 
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven
-        if self.inner.borrow().has_pending_events() {
-            let handler = ScriptEventHandler {
-                runtime: &mut self.runtime,
-            };
-            EventDriver::new(&mut self.inner, handler).flush_pending_events();
-            ran = true;
-        }
+        ran |= self.dispatch_pending_events();
 
         self.arm_timer_thread();
         ran
