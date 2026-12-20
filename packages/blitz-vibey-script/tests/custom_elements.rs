@@ -187,6 +187,34 @@ fn constructor_errors_are_reported_and_leave_the_element() {
 }
 
 #[test]
+fn walking_up_through_slots_reaches_the_document() {
+    // The walk of the IntersectionObserver polyfill (`containsDeep`), which
+    // spun forever on reddit.com when the shadow root was assigned to a slot
+    // of its own tree
+    let mut doc = doc_from_html(r#"<div id="host"><p id="light"><span id="inner"></span></p></div>"#);
+    let sent = run(
+        &mut doc,
+        r#"
+        const host = document.getElementById("host");
+        const root = host.attachShadow({ mode: "open" });
+        root.innerHTML = "<section><slot></slot></section>";
+        const parentOf = (node) => {
+            let parent = node.parentNode;
+            if (parent && parent.assignedSlot) parent = parent.assignedSlot.parentNode;
+            return parent && parent.nodeType === 11 && parent.host ? parent.host : parent;
+        };
+        let node = document.getElementById("inner");
+        let steps = 0;
+        while (node && node !== document && steps < 100) { node = parentOf(node); steps++; }
+        send(node === document);
+        send(root.assignedSlot);
+        send(document.getElementById("light").assignedSlot === root.querySelector("slot"));
+        "#,
+    );
+    assert_eq!(sent, ["true", "null", "true"]);
+}
+
+#[test]
 fn shadow_roots_render_their_content() {
     let mut doc = doc_from_html(r#"<x-card id="card"><span slot="title">Light</span>text</x-card><div id="plain"></div>"#);
     let sent = run(

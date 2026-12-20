@@ -330,6 +330,11 @@
         Object.defineProperty(elementProto, "assignedSlot", {
             configurable: true,
             get() {
+                // The shadow root sits among the host's children here, but it
+                // is not slottable: assigned to a slot of its own tree it made
+                // a cycle for code walking up through slots (the
+                // IntersectionObserver polyfill on reddit.com spun forever).
+                if (shadowHosts.has(this)) return null;
                 const host = this.parentNode;
                 const shadow = host && shadowRoots.get(host);
                 if (!shadow || shadow.mode !== "open") return null;
