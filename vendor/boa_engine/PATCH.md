@@ -91,11 +91,44 @@ di script e moduli con un percorso: per un oggetto `Error` dove è stato
 creato, come fanno i browser, per ogni altro valore dove è stato lanciato.
 `rejection_reason()` e `is_handled()` leggono i due campi della promise.
 
-Boa segnava la posizione solo di chiamate, accessi alle proprietà,
-assegnamenti e `throw`: un nome non definito (`undefined_variable;`) al primo
-livello di uno script non aveva posizione, e dentro una funzione prendeva
-l'inizio del corpo. In `src/bytecompiler/statement/mod.rs` ogni istruzione
-fatta di un'espressione segna la sua posizione (una voce in più nella mappa
-del codice per istruzione, nessuna istruzione macchina in più). Nessun
-`unsafe`. Test in
-`packages/blitz-vibey-script/tests/error_reporting.rs`.
+## La riga e la colonna degli errori senza posizione
+
+In `src/bytecompiler/mod.rs` (`binding_read_may_throw`, `access_get`,
+`compile_decl`) e `src/bytecompiler/statement/mod.rs` (`statement_span`,
+`variable_span`, `compile_stmt`).
+
+**Il problema.** Boa salva nella mappa del codice la posizione solo dove pensa
+che si possa lanciare un errore: chiamate, accessi alle proprietà,
+assegnamenti, operatori unari, `throw` e l'inizio dei corpi delle funzioni. La
+lettura di un nome manca, anche se lancia `ReferenceError` (nome non definito,
+o `let`/`const` letto prima della dichiarazione), e mancano gli operatori
+binari, `for…of` su un valore che non si scorre e la destrutturazione di
+`null`. Così `let a = nome_non_definito;` al primo livello di uno script non
+aveva nessuna riga (0:0), e dentro una funzione prendeva la riga del corpo.
+Sul main di Boa (dicembre 2026) è ancora così: non è una scelta (la PR
+upstream #4607 elenca proprio "X is not defined" tra gli errori che vuole
+localizzare), è una dimenticanza; la parsimonia ha però un motivo, ogni voce
+della mappa costa 12 byte.
+
+**La correzione.**
+- La lettura di un nome che può fallire segna la posizione del nome stesso:
+  riga e colonna uguali a Chrome. Può fallire un nome non trovato o cercato a
+  tempo di esecuzione (globale, dentro `with`) e un `let`/`const`/`class` in un
+  ambiente; non può fallire un `var`, un parametro o una funzione in un
+  ambiente, né una lettura da registro: queste non pagano niente.
+- Ogni istruzione e dichiarazione segna, come riserva, l'inizio della sua
+  espressione principale (o della prima variabile dichiarata), perché le
+  istruzioni di Boa non hanno una posizione propria: gli errori senza
+  posizione hanno almeno la riga giusta. Prima c'era solo per le istruzioni
+  fatte di un'espressione.
+
+**Il costo**, misurato sulle voci della mappa compilando tre script veri
+minificati (axe 564 KB, terser 1 MB, primevue 1,9 MB): da 38 452 / 31 393 /
+109 670 a 47 517 / 42 841 / 149 686 voci, cioè +24–36%, circa un quarto di byte
+per byte di script. Nessuna istruzione macchina in più: la mappa si legge solo
+quando c'è un errore. Senza la regola su `var` e parametri il costo era +46–73%.
+
+Nessun `unsafe`. Test in `packages/blitz-vibey-script/tests/error_reporting.rs`
+(`a_name_that_is_not_defined_is_found_where_chrome_finds_it`,
+`an_error_with_no_position_of_its_own_has_the_line_of_its_statement`).
+Candidata da proporre a Boa, insieme a `source_positions()`.

@@ -267,3 +267,59 @@ fn a_document_parsed_by_the_embedder_keeps_the_lines_of_its_scripts() {
     doc.execute_scripts();
     assert_eq!(log(&mut doc), "6");
 }
+
+/// Where `onerror` says the error of `code` happened, as `line:column`, with
+/// `code` starting on line 6 of the document
+fn error_position_of(code: &str) -> String {
+    let html = format!(
+        "<script>
+globalThis.log = [];
+onerror = (message, source, line, column) => {{ log.push(line + ':' + column); return true; }};
+</script>
+<script>
+{code}
+</script>"
+    );
+    let mut doc = page(&html);
+    log(&mut doc)
+}
+
+#[test]
+fn a_name_that_is_not_defined_is_found_where_chrome_finds_it() {
+    // Each line and column is the one Chrome gives for the same page
+    let cases = [
+        ("undefined_name;", "6:1"),
+        ("1 + undefined_name;", "6:5"),
+        ("let a = undefined_name;", "6:9"),
+        ("var b = undefined_name;", "6:9"),
+        ("const c = undefined_name;", "6:11"),
+        ("if (undefined_name) {}", "6:5"),
+        ("for (const k of undefined_name) {}", "6:17"),
+        ("f(undefined_name);\nfunction f() {}", "6:3"),
+        ("function f() {\n  let q = 1;\n  return undefined_name;\n}\nf();", "8:10"),
+        ("function g() {\n  let q = 1;\n  let r = undefined_name;\n}\ng();", "8:11"),
+        ("const h = () =>\n  undefined_name;\nh();", "7:3"),
+        ("{ early; let early = 1; }", "6:3"),
+        // A `let` captured by a closure lives in an environment, not in a register
+        ("function outer() {\n  const read = () => 1 + later;\n  read();\n  let later = 1;\n}\nouter();", "7:26"),
+        ("with ({}) {\n  undefined_name;\n}", "7:3"),
+    ];
+    for (code, expected) in cases {
+        assert_eq!(error_position_of(code), expected, "for {code:?}");
+    }
+}
+
+#[test]
+fn an_error_with_no_position_of_its_own_has_the_line_of_its_statement() {
+    // Boa gives no position to these operations: the line is the one of the
+    // statement, the column the start of its main expression
+    let cases = [
+        ("for (const k of 5) {}", "6:17"),
+        ("let { a } = null;", "6:5"),
+        ("function f() {\n  let q = 1;\n  q = 1n + 1;\n}\nf();", "8:3"),
+        ("while ('x' in 5) {}", "6:8"),
+    ];
+    for (code, expected) in cases {
+        assert_eq!(error_position_of(code), expected, "for {code:?}");
+    }
+}

@@ -1458,10 +1458,24 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.patch_jump(skip_eval);
     }
 
+    /// Iris patch: if reading this binding can throw a `ReferenceError`, so
+    /// that only those reads pay an entry in the source map, see PATCH.md.
+    /// A name that is not found, or found only at run time, can be not
+    /// defined; a `let`, `const` or `class` can be read before it is
+    /// initialized. A `var`, a parameter or a function in an environment is
+    /// always initialized, and a register read is a move.
+    fn binding_read_may_throw(&self, reference: &IdentifierReference, kind: &BindingKind) -> bool {
+        match kind {
+            BindingKind::Local(Some(_)) => false,
+            BindingKind::Stack(_) => self.in_with || reference.is_lexical(),
+            BindingKind::Local(None) | BindingKind::Global(_) => true,
+        }
+    }
+
     fn access_get(&mut self, access: Access<'_>, dst: &Register) {
         match access {
-            Access::Variable { name } => {
-                let name = self.resolve_identifier_expect(name);
+            Access::Variable { name: identifier } => {
+                let name = self.resolve_identifier_expect(identifier);
                 let binding = self.lexical_scope.get_identifier_reference(name);
                 let index = self.get_binding(&binding);
                 if !self.in_with
@@ -1470,7 +1484,14 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.bytecode.emit_move(dst.variable(), cached_reg.into());
                     return;
                 }
-                self.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                // Iris patch: the read of a name that can throw gets the
+                // position of the name itself, see PATCH.md
+                if self.binding_read_may_throw(&binding, &index) {
+                    let mut compiler = self.position_guard(identifier);
+                    compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                } else {
+                    self.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                }
             }
             Access::Property { access } => match access {
                 PropertyAccess::Simple(access) => {
@@ -2422,7 +2443,17 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             }
             Declaration::ClassDeclaration(class) => self.compile_class(class.as_ref().into(), None),
-            Declaration::Lexical(lexical) => self.compile_lexical_decl(lexical),
+            Declaration::Lexical(lexical) => {
+                // Iris patch: the position of the declaration, see
+                // `statement::statement_span`
+                match lexical.variable_list().as_ref().first().map(statement::variable_span) {
+                    Some(span) => {
+                        let mut compiler = self.position_guard(span);
+                        compiler.compile_lexical_decl(lexical);
+                    }
+                    None => self.compile_lexical_decl(lexical),
+                }
+            }
             _ => {}
         }
     }
