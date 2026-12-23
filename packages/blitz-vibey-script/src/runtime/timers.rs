@@ -6,7 +6,7 @@ use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, Source};
 use web_time::Duration;
 
 use super::ScriptRuntime;
-use super::event_loop::{call_reporting_errors, clean_up_after_running_script};
+use super::event_loop::{call_reporting_errors, clean_up_after_running_script, run_script};
 use super::events::report_js_error;
 use crate::dom::dom_ctx;
 use crate::state::DomCtx;
@@ -95,7 +95,8 @@ fn run_timer_task(ctx: &DomCtx, context: &mut Context, timer: &DueTimer) {
 fn run_timer_code(ctx: &DomCtx, context: &mut Context, code: &JsString) {
     let text = code.to_std_string_escaped();
     let source = Source::from_reader(text.as_bytes(), Some(std::path::Path::new(TIMER_CODE_DESCRIPTION)));
-    let result = crate::limits::check_source(&text).and_then(|()| context.eval(source));
+    let result = crate::limits::check_source(&text)
+        .and_then(|()| run_script(ctx, context, |context| context.eval(source)));
     if let Err(error) = result {
         report_js_error(ctx, context, TIMER_CODE_DESCRIPTION, &error);
     }

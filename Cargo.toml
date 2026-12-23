@@ -340,7 +340,7 @@ wgpu_context = { workspace = true }
 
 # Boa con le correzioni di Iris: `this` nelle frecce annidate (vendor/boa_ast/PATCH.md)
 # e in vendor/boa_engine/PATCH.md: `sort` con un confronto incoerente, le date nei
-# formati dei browser e un tetto alla stampa dei valori.
+# formati dei browser, un tetto alla stampa dei valori e il segnale che ferma uno script.
 [patch."https://github.com/DioxusLabs/boa"]
 boa_ast = { path = "vendor/boa_ast" }
 boa_engine = { path = "vendor/boa_engine" }

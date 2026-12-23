@@ -315,7 +315,8 @@ fn run_inline_classic_script_now(ctx: &DomCtx, id: NodeId, text: &str, context: 
     let previous = ctx.state.borrow_mut().current_script.replace(id);
     let name = super::errors::inline_script_name(ctx);
     let source = boa_engine::Source::from_reader(text.as_bytes(), Some(std::path::Path::new(&name)));
-    let result = crate::limits::check_source(text).and_then(|()| context.eval(source));
+    let result = crate::limits::check_source(text)
+        .and_then(|()| super::event_loop::run_script(ctx, context, |context| context.eval(source)));
     ctx.state.borrow_mut().current_script = previous;
     if let Err(error) = result {
         super::errors::report_exception(ctx, context, &name, &error, Some(&name));

@@ -44,6 +44,34 @@ pub(crate) fn javascript_is_running(context: &Context) -> bool {
     context.stack_trace().next().is_some()
 }
 
+/// Run JavaScript for the engine (`run`): everything the engine runs goes
+/// through here, so that another thread can interrupt it (see
+/// [`crate::interruption`]). If it was, the run ends with an error JavaScript
+/// did not see, the interruption is recorded for the embedder, and the event
+/// loop goes on.
+pub(crate) fn run_script<T>(
+    ctx: &DomCtx,
+    context: &mut Context,
+    run: impl FnOnce(&mut Context) -> JsResult<T>,
+) -> JsResult<T> {
+    let runs = ctx.state.borrow().script_runs.clone();
+    runs.enter();
+    let result = run(context);
+    if let Some(interruption) = runs.leave(result.as_ref().err()) {
+        ctx.state.borrow_mut().record_interruption(interruption);
+        tidy_up_after_interruption(context);
+    }
+    result
+}
+
+/// An interrupted script does not run its `finally` blocks, not even those of
+/// the bootstrap below it: put back what they would have.
+fn tidy_up_after_interruption(context: &mut Context) {
+    if let Err(error) = crate::dom::call_js_helper("__blitz_script_interrupted", &[], context) {
+        log::warn!("after an interrupted script: {error}");
+    }
+}
+
 /// Call `callback` for the engine, as the HTML standard's "call a user
 /// object's operation" does: report an exception it throws, then, if no
 /// script is running below it, perform a microtask checkpoint. Returns the
@@ -72,7 +100,7 @@ pub(crate) fn call_reporting_errors(
     args: &[JsValue],
     description: &str,
 ) -> Option<JsValue> {
-    match callback.call(this, args, context) {
+    match run_script(ctx, context, |context| callback.call(this, args, context)) {
         Ok(value) => Some(value),
         Err(error) => {
             report_js_error(ctx, context, description, &error);
@@ -101,9 +129,13 @@ pub(crate) fn perform_microtask_checkpoint(ctx: &DomCtx, context: &mut Context, 
     }
     let mutation_log = ctx.state.borrow().mutation_log.clone();
     for _ in 0..MAX_CHECKPOINT_ROUNDS {
-        // The mutations made since the last job was queued
-        ctx.jobs.queue_host_job(context);
-        if let Err(error) = context.run_jobs() {
+        // Interrupting a round drops the jobs left, like cutting it short
+        let round = run_script(ctx, context, |context| {
+            // The mutations made since the last job was queued
+            ctx.jobs.queue_host_job(context);
+            context.run_jobs()
+        });
+        if let Err(error) = round {
             report_js_error(ctx, context, description, &error);
         }
         report_cut_job_chain(ctx, context, description);

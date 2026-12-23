@@ -1,6 +1,8 @@
 //! The ECMAScript context.
 
 use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::{cell::Cell, path::Path, rc::Rc};
 
 use boa_ast::StatementList;
@@ -593,6 +595,20 @@ impl Context {
     #[inline]
     pub fn runtime_limits_mut(&mut self) -> &mut RuntimeLimits {
         &mut self.vm.runtime_limits
+    }
+
+    /// Iris patch: the signal that stops the script running in this context.
+    ///
+    /// Any thread may set it to `true`. The running script then stops at its
+    /// next loop iteration or function call, with
+    /// [`RuntimeLimitError::Interrupted`](crate::error::RuntimeLimitError::Interrupted),
+    /// which JavaScript cannot catch. The signal stays set, and stops every
+    /// script, until the host sets it back to `false`. A native function
+    /// that takes long without calling JavaScript is not stopped.
+    #[inline]
+    #[must_use]
+    pub fn interrupt_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.vm.interrupt_signal)
     }
 
     /// Returns `true` if this context can be suspended by an `Atomics.wait` call.

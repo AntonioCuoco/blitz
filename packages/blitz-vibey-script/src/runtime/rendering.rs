@@ -22,7 +22,7 @@ use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
 use web_time::Duration;
 
 use super::ScriptRuntime;
-use super::event_loop::call_from_engine;
+use super::event_loop::{call_from_engine, run_script};
 use super::events::report_js_error;
 use crate::dom::{dom_ctx, js_str, to_rust_string};
 
@@ -271,7 +271,10 @@ impl ScriptRuntime {
 
     /// Call a bootstrap helper of the rendering update, reporting its errors.
     fn call_rendering_helper_with(&mut self, helper: &str, args: &[JsValue]) -> JsValue {
-        match crate::dom::call_js_helper(helper, args, &mut self.context) {
+        let called = run_script(&self.ctx, &mut self.context, |context| {
+            crate::dom::call_js_helper(helper, args, context)
+        });
+        match called {
             Ok(value) => value,
             Err(error) => {
                 report_js_error(&self.ctx, &mut self.context, helper, &error);

@@ -17,6 +17,8 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, Trace, custom_trace};
 use shadow_stack::ShadowStack;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{future::Future, ops::ControlFlow, path::Path, pin::Pin, task};
 
 #[cfg(feature = "trace")]
@@ -82,6 +84,10 @@ pub struct Vm {
     /// This eliminates the conversion between [`crate::JsNativeError`] and [`crate::JsValue`] if not needed.
     pub(crate) pending_exception: Option<JsError>,
     pub(crate) runtime_limits: RuntimeLimits,
+
+    /// Iris patch: set (from any thread) to stop the running script, see
+    /// [`Context::interrupt_signal`].
+    pub(crate) interrupt_signal: Arc<AtomicBool>,
 
     /// This is used to assign a native (rust) function as the active function,
     /// because we don't push a frame for them.
@@ -418,6 +424,7 @@ impl Vm {
             return_value: JsValue::undefined(),
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
+            interrupt_signal: Arc::default(),
             native_active_function: None,
             host_call_depth: 0,
             shadow_stack: ShadowStack::default(),
@@ -1013,8 +1020,20 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// Iris patch: throws an error JavaScript cannot catch if the host asked
+    /// to stop the running script, see [`Context::interrupt_signal`].
+    #[inline(always)]
+    pub(crate) fn check_interrupt_signal(&self) -> JsResult<()> {
+        if self.vm.interrupt_signal.load(Ordering::Relaxed) {
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        Ok(())
+    }
+
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
+        self.check_interrupt_signal()?;
+
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking

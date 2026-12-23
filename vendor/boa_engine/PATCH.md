@@ -132,3 +132,35 @@ Nessun `unsafe`. Test in `packages/blitz-vibey-script/tests/error_reporting.rs`
 (`a_name_that_is_not_defined_is_found_where_chrome_finds_it`,
 `an_error_with_no_position_of_its_own_has_the_line_of_its_statement`).
 Candidata da proporre a Boa, insieme a `source_positions()`.
+
+## Fermare lo script da un altro filo
+
+In `src/vm/mod.rs` (`Vm::interrupt_signal`, `check_interrupt_signal`),
+`src/context/mod.rs` (`Context::interrupt_signal`),
+`src/vm/opcode/iteration/loop_ops.rs` e `src/error/mod.rs`
+(`RuntimeLimitError::Interrupted`).
+
+**Il problema.** Uno script che non finisce (`while (true) {}`) tiene il filo
+del motore per sempre. Boa può solo contare i giri di ogni ciclo, e il numero
+dice poco del tempo: 200 milioni di giri vuoti sono 3 secondi, con un corpo
+pesante sono molti minuti (reddit.com, Iris B4). Chi ospita il motore non ha un
+modo per dire "basta": sul main di Boa (dicembre 2026) non c'è (Iris B7,
+passo 1).
+
+**La correzione.** `Context::interrupt_signal()` dà un `Arc<AtomicBool>` che
+qualsiasi filo può accendere. Boa lo legge dove conta i giri dei cicli e dove
+controlla la profondità delle chiamate, e se è acceso lancia un errore che il
+JavaScript non può prendere, come gli altri limiti. Il segnale resta acceso
+finché chi ospita non lo spegne: così si fermano anche gli script sotto una
+funzione nativa che ha ingoiato l'errore. Un'operazione nativa lunga che non
+chiama JavaScript (una regex catastrofica) non si ferma.
+
+**Il costo.** Una lettura atomica rilassata per giro di ciclo e per chiamata.
+Misurato prima e dopo, alternati: circa 3% su un ciclo vuoto, niente di
+visibile su un ciclo con un corpo, sulle chiamate di funzioni JavaScript e
+sugli array, 7-8% sulle chiamate di una funzione nativa quasi vuota
+(`Math.abs`). Il controllo nelle funzioni native serve: un iteratore fatto
+solo di funzioni native non passa né da un ciclo né da una funzione JavaScript.
+
+Nessun `unsafe`. Test in `packages/blitz-vibey-script/tests/interruption.rs`.
+Candidata da proporre a Boa.

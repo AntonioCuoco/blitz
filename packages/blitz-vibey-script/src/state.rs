@@ -159,6 +159,12 @@ pub(crate) struct RuntimeState {
     /// listeners, timer callbacks and promise jobs). Drained with
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).
     pub uncaught_errors: Vec<String>,
+    /// The runs of scripts, which another thread can interrupt (see
+    /// [`crate::interruption`])
+    pub script_runs: Rc<crate::interruption::ScriptRuns>,
+    /// The scripts interrupted. Drained with
+    /// [`ScriptDocument::take_interruptions`](crate::ScriptDocument::take_interruptions).
+    pub interruptions: Vec<crate::interruption::ScriptInterruption>,
     /// `console.log`/`info`/`warn`/`error` output. Drained with
     /// [`ScriptDocument::take_console_messages`](crate::ScriptDocument::take_console_messages).
     pub console_messages: Vec<ConsoleMessage>,
@@ -239,6 +245,14 @@ impl RuntimeState {
                 .uncaught_errors
                 .push("(further errors suppressed)".to_string()),
             Ordering::Greater => {}
+        }
+    }
+
+    /// Record that a script was interrupted, for the embedder. At most
+    /// [`MAX_STORED_ERRORS`] are kept between drains.
+    pub fn record_interruption(&mut self, interruption: crate::interruption::ScriptInterruption) {
+        if self.interruptions.len() < MAX_STORED_ERRORS {
+            self.interruptions.push(interruption);
         }
     }
 

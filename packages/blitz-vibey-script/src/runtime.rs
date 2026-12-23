@@ -143,6 +143,10 @@ impl ScriptRuntime {
 
         bootstrap::register_globals(&ctx, base_url, &mut context);
 
+        ctx.state.borrow_mut().script_runs = Rc::new(crate::interruption::ScriptRuns::with_signal(
+            context.interrupt_signal(),
+        ));
+
         let mut runtime = Self {
             context,
             ctx,
@@ -167,8 +171,11 @@ impl ScriptRuntime {
     /// the thrown error), then drain the microtask queue. Errors are returned,
     /// not recorded as uncaught.
     pub fn eval_value(&mut self, code: &str) -> Result<String, String> {
-        let evaluated = crate::limits::check_source(code)
-            .and_then(|()| self.context.eval(Source::from_bytes(code)));
+        let evaluated = crate::limits::check_source(code).and_then(|()| {
+            event_loop::run_script(&self.ctx, &mut self.context, |context| {
+                context.eval(Source::from_bytes(code))
+            })
+        });
         let result = match evaluated {
             Ok(value) => Ok(value.display().to_string()),
             Err(error) => Err(match error.try_native(&mut self.context) {
@@ -195,7 +202,8 @@ impl ScriptRuntime {
         let source = Source::from_reader(code.as_bytes(), Some(std::path::Path::new(description)));
         // A classic script of another origin: its errors are muted
         errors::remember_if_muted(&self.ctx, description);
-        let evaluated = crate::limits::check_source(code).and_then(|()| self.context.eval(source));
+        let evaluated = crate::limits::check_source(code)
+            .and_then(|()| event_loop::run_script(&self.ctx, &mut self.context, |context| context.eval(source)));
         if let Err(error) = evaluated {
             errors::report_exception(&self.ctx, &mut self.context, description, &error, Some(description));
         }

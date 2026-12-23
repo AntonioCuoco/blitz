@@ -314,6 +314,10 @@ pub enum RuntimeLimitError {
     /// Error for reaching the maximum stack size
     #[error("reached the maximum stack size on this execution")]
     StackSize,
+    /// Iris patch: the host asked the running script to stop, see
+    /// [`Context::interrupt_signal`].
+    #[error("the script was interrupted")]
+    Interrupted,
 }
 
 /// Internal panic error.

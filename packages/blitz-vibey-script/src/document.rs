@@ -15,6 +15,7 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
+use crate::interruption::{InterruptHandle, ScriptInterruption};
 use crate::network::ScriptNetwork;
 use crate::runtime::ScriptRuntime;
 use crate::state::ConsoleMessage;
@@ -468,12 +469,38 @@ impl ScriptDocument {
         self.runtime.ctx.state.borrow_mut().record_error(message);
     }
 
+    /// What stops the running script from another thread: a script which never
+    /// ends (`while (true) {}`) cannot be stopped from its own. JavaScript
+    /// cannot catch the interruption; the event loop goes on with the next
+    /// task, and [`take_interruptions`](Self::take_interruptions) tells of it.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.runtime.ctx.state.borrow().script_runs.handle()
+    }
+
+    /// Interrupt every script which runs for longer than `limit`, for
+    /// embedders without a user who can decide (see
+    /// [`interrupt_handle`](Self::interrupt_handle)). Counted from when the
+    /// engine enters JavaScript to when it is back: one script, one callback
+    /// or one round of microtasks. Fails if the thread that watches the time
+    /// cannot start.
+    pub fn stop_scripts_running_longer_than(&self, limit: std::time::Duration) -> std::io::Result<()> {
+        crate::interruption::stop_scripts_running_longer_than(limit, &self.runtime.ctx.state.borrow().script_runs)
+    }
+
+    /// Drain the scripts that were interrupted (see
+    /// [`interrupt_handle`](Self::interrupt_handle)). At most 256 are kept
+    /// between drains.
+    pub fn take_interruptions(&mut self) -> Vec<ScriptInterruption> {
+        std::mem::take(&mut self.runtime.ctx.state.borrow_mut().interruptions)
+    }
+
     /// Boa's runtime limits for this document's JavaScript: loop iterations,
     /// recursion depth and VM stack size.
     ///
-    /// Embedders that run untrusted pages can bound a synchronous infinite
-    /// loop such as `while (true) {}` with
-    /// [`set_loop_iteration_limit`](boa_engine::vm::RuntimeLimits::set_loop_iteration_limit).
+    /// Embedders that run untrusted pages can bound the time a script takes
+    /// with [`interrupt_handle`](Self::interrupt_handle) or
+    /// [`stop_scripts_running_longer_than`](Self::stop_scripts_running_longer_than):
+    /// a count of iterations says little about it.
     /// Exceeding a limit throws an error that JavaScript cannot catch. The
     /// script stops, and the error is reported through
     /// [`take_js_errors`](Self::take_js_errors).

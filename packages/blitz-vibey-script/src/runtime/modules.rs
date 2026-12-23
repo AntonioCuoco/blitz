@@ -14,6 +14,7 @@ use boa_engine::{
 };
 use url::Url;
 
+use super::event_loop::run_script;
 use super::{ScriptRuntime, events::report_js_error};
 use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
 
@@ -217,7 +218,7 @@ impl ScriptRuntime {
             report_js_error(&self.ctx, &mut self.context, &description, &error);
             return;
         }
-        let promise = match module.evaluate(&mut self.context) {
+        let promise = match run_script(&self.ctx, &mut self.context, |context| module.evaluate(context)) {
             Ok(promise) => promise,
             Err(error) => {
                 report_js_error(&self.ctx, &mut self.context, &description, &error);

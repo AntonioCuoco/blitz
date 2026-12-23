@@ -116,6 +116,10 @@ pub fn attr_test_needs_scripts(doc: &BaseDocument) -> bool {
     })
 }
 
+/// The longest one script or callback of a test may run: the timeouts of the
+/// test runners are checked between steps, and cannot stop an endless loop.
+const SCRIPT_TIME_LIMIT: Duration = Duration::from_secs(20);
+
 /// Wrap a parsed document in a [`ScriptDocument`] with the WPT script fetcher
 /// and execute its scripts. `script_start_lines` (from the parse) makes the
 /// lines of the errors of inline scripts count from the start of the
@@ -134,6 +138,9 @@ pub fn run_document_scripts(
         .with_virtual_time()
         .with_fetcher(WptScriptFetcher::new(ctx.wpt_dir.clone()))
         .with_script_start_lines(script_start_lines);
+    script_document
+        .stop_scripts_running_longer_than(SCRIPT_TIME_LIMIT)
+        .expect("failed to spawn the thread that limits the time of scripts");
     script_document.execute_scripts();
     script_document
 }

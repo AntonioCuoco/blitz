@@ -40,7 +40,7 @@ pub(crate) const MAX_MUTED_SCRIPT_URLS: usize = 4096;
 /// The paths of the engine's own scripts (`<blitz-bootstrap>`,
 /// `<blitz-geometry>`): their frames are skipped when looking for where an
 /// error comes from, as browsers skip their built-in functions.
-const ENGINE_SCRIPT_PREFIX: &str = "<blitz-";
+pub(crate) const ENGINE_SCRIPT_PREFIX: &str = "<blitz-";
 
 /// Where an error comes from, as `ErrorEvent` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +191,11 @@ pub(crate) fn report_exception(
     error: &JsError,
     running_script: Option<&str>,
 ) {
+    // Not an error of the page: the page is not told, and the run that was
+    // interrupted records it (see [`super::event_loop::run_script`])
+    if crate::interruption::is_interruption(error) {
+        return;
+    }
     #[cfg(feature = "tracing")]
     tracing::error!("Uncaught JS error in {what}: {error}");
     let record = format!("Uncaught JS error in {what}: {error}");

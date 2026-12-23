@@ -42,6 +42,9 @@
             call(element, "attributeChangedCallback", name, oldValue, value);
         };
         let upgrading = null; // the element `HTMLElement()` returns during an upgrade
+        // A script stopped by the user does not run the `finally` of `upgrade`:
+        // without this the next `new X()` would return the element it was upgrading.
+        globalThis.__blitz_script_interrupted = () => { upgrading = null; };
 
         const reservedNames = new Set([
             "annotation-xml", "color-profile", "font-face", "font-face-src",
