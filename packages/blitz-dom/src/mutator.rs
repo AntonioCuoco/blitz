@@ -1433,19 +1433,16 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn unload_stylesheet(&mut self, node_id: NodeId) {
-        let node = &mut self.doc.nodes[node_id];
-        let Some(element) = node.element_data_mut() else {
-            unreachable!();
-        };
         // An icon link never holds a stylesheet, and a stylesheet link holds none
         // until its fetch has completed.
-        let stylesheet = match element.special_data.take() {
-            SpecialElementData::Stylesheet(stylesheet) => stylesheet,
-            other => {
-                element.special_data = other;
-                return;
-            }
+        let Some(stylesheet) = self.doc.nodes_to_stylesheet.remove(&node_id) else {
+            return;
         };
+        if let Some(element) = self.doc.nodes[node_id].element_data_mut()
+            && matches!(element.special_data, SpecialElementData::Stylesheet(_))
+        {
+            element.special_data = SpecialElementData::None;
+        }
 
         let guard = self.doc.guard.read();
         self.doc.stylist.remove_stylesheet(stylesheet, &guard);
@@ -1453,7 +1450,6 @@ impl<'doc> DocumentMutator<'doc> {
             .stylist
             .force_stylesheet_origins_dirty(OriginSet::all());
 
-        self.doc.nodes_to_stylesheet.remove(&node_id);
         self.doc.stylesheet_generation += 1;
     }
 

@@ -4306,6 +4306,32 @@ mod late_resource_tests {
         document.load_resource(response);
         assert!(document.node_has_stylesheet(link));
     }
+
+    /// reddit.com clones a loaded `<link>` and drops the clone before its own
+    /// stylesheet arrives. That took away the stylesheet of the original, and
+    /// the next stylesheet inserted before it panicked in Stylo.
+    #[test]
+    fn a_removed_clone_leaves_the_stylesheet_of_the_original() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let earlier_link = appended_link(&mut document);
+        let link = appended_link(&mut document);
+        let response = stylesheet_response(&document, link);
+        document.load_resource(response);
+
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        let clone = mutator.deep_clone_node(link);
+        mutator.append_children(root, &[clone]);
+        mutator.remove_node(clone);
+        drop(mutator);
+        assert!(!document.node_has_stylesheet(clone));
+        assert!(document.node_has_stylesheet(link));
+        assert_eq!(document.stylist.sheet_count(Origin::Author), 1);
+
+        let response = stylesheet_response(&document, earlier_link);
+        document.load_resource(response);
+        assert_eq!(document.stylist.sheet_count(Origin::Author), 2);
+    }
 }
 
 #[cfg(test)]
