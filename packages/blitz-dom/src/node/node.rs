@@ -99,6 +99,8 @@ pub struct Node {
     pub parent: Option<NodeId>,
     // What are our children?
     pub children: ThinVec<NodeId>,
+    /// At least the number of levels below this node, see [`crate::tree_depth`]
+    pub(crate) height_bound: Cell<usize>,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
@@ -457,6 +459,7 @@ impl Node {
             id,
             parent: None,
             children: ThinVec::new(),
+            height_bound: Cell::new(0),
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),

@@ -1373,6 +1373,7 @@ impl BaseDocument {
         for &child_id in &new_children {
             self.nodes[child_id].parent = Some(new_node_id);
         }
+        self.raise_height_bounds(new_node_id, &new_children);
         self.nodes[new_node_id].children = new_children;
 
         new_node_id

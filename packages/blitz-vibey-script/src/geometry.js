@@ -1238,6 +1238,7 @@
             throw new TypeError("structuredClone: 1 argument required, but only 0 present");
         }
         const replaced = replaceGeometry(value, new Map());
+        __blitz_check_clone_depth(replaced);
         const cloned =
             typeof nativeStructuredClone === "function"
                 ? nativeStructuredClone(replaced, options)

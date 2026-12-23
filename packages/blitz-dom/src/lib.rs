@@ -67,6 +67,7 @@ pub mod text;
 pub mod traversal;
 /// Versioned storage for the nodes of the DOM tree.
 mod tree;
+mod tree_depth;
 
 mod url;
 
@@ -100,6 +101,7 @@ pub use markup5ever::{
     namespace_prefix, namespace_url, ns,
 };
 pub use mutator::DocumentMutator;
+pub use tree_depth::MAX_TREE_DEPTH;
 pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
 pub use parley::FontContext;
 pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};

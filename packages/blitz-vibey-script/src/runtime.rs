@@ -105,7 +105,7 @@ impl ScriptRuntime {
         let clock = ctx.state.borrow().clock.clone();
         let mut context = Context::builder()
             .job_executor(jobs.clone())
-            .host_hooks(Rc::new(crate::limits::PageHooks {
+            .host_hooks(Rc::new(crate::promise_rejections::PageHooks {
                 promise_rejections: Rc::clone(&ctx.state.borrow().promise_rejections),
             }))
             .module_loader(module_loader.clone())
@@ -171,10 +171,8 @@ impl ScriptRuntime {
     /// the thrown error), then drain the microtask queue. Errors are returned,
     /// not recorded as uncaught.
     pub fn eval_value(&mut self, code: &str) -> Result<String, String> {
-        let evaluated = crate::limits::check_source(code).and_then(|()| {
-            event_loop::run_script(&self.ctx, &mut self.context, |context| {
-                context.eval(Source::from_bytes(code))
-            })
+        let evaluated = event_loop::run_script(&self.ctx, &mut self.context, |context| {
+            context.eval(Source::from_bytes(code))
         });
         let result = match evaluated {
             Ok(value) => Ok(value.display().to_string()),
@@ -202,8 +200,7 @@ impl ScriptRuntime {
         let source = Source::from_reader(code.as_bytes(), Some(std::path::Path::new(description)));
         // A classic script of another origin: its errors are muted
         errors::remember_if_muted(&self.ctx, description);
-        let evaluated = crate::limits::check_source(code)
-            .and_then(|()| event_loop::run_script(&self.ctx, &mut self.context, |context| context.eval(source)));
+        let evaluated = event_loop::run_script(&self.ctx, &mut self.context, |context| context.eval(source));
         if let Err(error) = evaluated {
             errors::report_exception(&self.ctx, &mut self.context, description, &error, Some(description));
         }

@@ -49,10 +49,23 @@ use boa_ast::{
 use boa_gc::{self, Finalize, Gc, Trace, custom_trace};
 use boa_interner::Sym;
 use boa_macros::js_str;
-use boa_parser::{Parser, Source};
+use boa_parser::Source;
 use thin_vec::ThinVec;
 
 use super::Proxy;
+
+/// Iris patch: beyond this length the name of a bound function does not get
+/// longer when it is bound again.
+const MAX_BOUND_NAME_LENGTH: usize = 1 << 13;
+
+/// The error for the `part` of a function which `new Function` cannot parse.
+fn function_parse_error(part: &str, error: boa_parser::Error) -> JsNativeError {
+    // Iris patch: code nested too deeply is no syntax error
+    if matches!(error, boa_parser::Error::TooDeep) {
+        return error.into();
+    }
+    JsNativeError::syntax().with_message(format!("failed to parse function {part}: {error}"))
+}
 
 pub(crate) mod arguments;
 mod bound;
@@ -501,17 +514,14 @@ impl BuiltInFunctionObject {
             )
             .flatten()
             .collect::<Vec<_>>();
-            let mut parser = Parser::new(Source::from_utf16(&parameters));
+            let mut parser = crate::native_stack::parser_of(Source::from_utf16(&parameters));
             parser.set_identifier(context.next_parser_identifier());
 
             // 17. Let parameters be ParseText(StringToCodePoints(P), parameterSym).
             // 18. If parameters is a List of errors, throw a SyntaxError exception.
             let parameters = parser
                 .parse_formal_parameters(context.interner_mut(), generator, r#async)
-                .map_err(|e| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to parse function parameters: {e}"))
-                })?;
+                .map_err(|e| function_parse_error("parameters", e))?;
 
             // It is a Syntax Error if FormalParameters Contains YieldExpression is true.
             if generator && contains(&parameters, ContainsSymbol::YieldExpression) {
@@ -550,17 +560,14 @@ impl BuiltInFunctionObject {
 
             // 19. Let body be ParseText(StringToCodePoints(bodyParseString), bodySym).
             // 20. If body is a List of errors, throw a SyntaxError exception.
-            let mut parser = Parser::new(Source::from_utf16(&body_parse));
+            let mut parser = crate::native_stack::parser_of(Source::from_utf16(&body_parse));
             parser.set_identifier(context.next_parser_identifier());
 
             // 19. Let body be ParseText(StringToCodePoints(bodyParseString), bodySym).
             // 20. If body is a List of errors, throw a SyntaxError exception.
             let body = parser
                 .parse_function_body(context.interner_mut(), generator, r#async)
-                .map_err(|e| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to parse function body: {e}"))
-                })?;
+                .map_err(|e| function_parse_error("body", e))?;
 
             // It is a Syntax Error if AllPrivateIdentifiersValid of StatementList with argument « »
             // is false unless the source text containing ScriptBody is eval code that is being
@@ -805,7 +812,13 @@ impl BuiltInFunctionObject {
         let target_name = target_name.as_string().unwrap_or_default();
 
         // 10. Perform SetFunctionName(F, targetName, "bound").
-        set_function_name(&f, &target_name.into(), Some(js_str!("bound")), context)?;
+        // Iris patch: a function bound more than a thousand times keeps the name
+        // it has. With one more "bound" each time, a million of them would hold
+        // terabytes of names (V8 writes the name only when it is read).
+        let keeps_its_name =
+            target.is::<BoundFunction>() && target_name.len() > MAX_BOUND_NAME_LENGTH;
+        let prefix = (!keeps_its_name).then_some(js_str!("bound"));
+        set_function_name(&f, &target_name.into(), prefix, context)?;
 
         // 11. Return F.
         Ok(f.into())

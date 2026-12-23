@@ -92,11 +92,11 @@ fn script_built_trees_have_a_depth_limit() {
 }
 
 #[test]
-fn deeply_nested_code_is_a_syntax_error() {
+fn deeply_nested_code_overflows_the_stack_as_in_v8() {
     let mut doc = doc();
     let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
     let err = doc.eval_value(&deep).unwrap_err();
-    assert!(err.contains("SyntaxError"), "{err}");
+    assert!(err.contains("RangeError: Maximum call stack size exceeded"), "{err}");
     assert_eq!(doc.eval_value("((((1))))").unwrap(), "1");
 }
 

@@ -36,7 +36,7 @@ use boa_engine::value::TryFromJs;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
 use boa_parser::source::ReadChar;
-use boa_parser::{Parser, Source};
+use boa_parser::Source;
 
 pub use loader::*;
 pub use namespace::ModuleNamespace;
@@ -277,7 +277,7 @@ impl Module {
         let path = src.path().map(Path::to_path_buf);
         let realm = realm.unwrap_or_else(|| context.realm().clone());
 
-        let mut parser = Parser::new(src);
+        let mut parser = crate::native_stack::parser_of(src);
         parser.set_identifier(context.next_parser_identifier());
         let (module, source) =
             parser.parse_module_with_source(realm.scope(), context.interner_mut())?;

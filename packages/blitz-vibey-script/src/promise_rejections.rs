@@ -2,7 +2,7 @@
 //! `rejectionhandled` events (Iris B4, step 6; see `Event loop.md` in Iris).
 //!
 //! Boa tells the host about them through `HostPromiseRejectionTracker` (see
-//! [`PageHooks`](crate::limits::PageHooks)): a promise rejected while it has
+//! [`PageHooks`]): a promise rejected while it has
 //! no handler, and a rejected promise that gets its first handler. The HTML
 //! standard keeps two collections: the "about-to-be-notified rejected
 //! promises list", which the end of every microtask checkpoint turns into a
@@ -11,9 +11,13 @@
 //! for, so that a handler added later fires `rejectionhandled`. Both events
 //! are fired by tasks, queued here in order and run by the event loop.
 
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
+use std::rc::Rc;
 
-use boa_engine::builtins::promise::Promise;
+use boa_engine::Context;
+use boa_engine::builtins::promise::{OperationType, Promise};
+use boa_engine::context::HostHooks;
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{JsObject, WeakJsObject};
 
@@ -31,6 +35,30 @@ pub(crate) const MAX_OUTSTANDING_REJECTED_PROMISES: usize = 1024;
 /// handlers to more promises than this in one go loses the extra
 /// `rejectionhandled` events.
 pub(crate) const MAX_REJECTION_TASKS: usize = 4096;
+
+/// The page's host hooks: they track the promises rejected without a handler.
+#[derive(Default)]
+pub(crate) struct PageHooks {
+    pub(crate) promise_rejections: Rc<RefCell<PromiseRejections>>,
+}
+
+impl HostHooks for PageHooks {
+    fn promise_rejection_tracker(
+        &self,
+        promise: &JsObject<Promise>,
+        operation: OperationType,
+        _context: &mut Context,
+    ) {
+        // Nothing holds the list while script runs; never panic if it did
+        let Ok(mut rejections) = self.promise_rejections.try_borrow_mut() else {
+            return;
+        };
+        match operation {
+            OperationType::Reject => rejections.rejected(promise),
+            OperationType::Handle => rejections.handled(promise),
+        }
+    }
+}
 
 /// A task that fires the events of rejected promises at the window.
 pub(crate) enum RejectionTask {

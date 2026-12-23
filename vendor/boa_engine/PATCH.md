@@ -199,3 +199,42 @@ alla fine. `GetSubstitution` restituisce subito un testo senza `$`.
 Nessun `unsafe`. Test in `src/string_limit.rs` e in
 `packages/blitz-vibey-script/tests/string_limit.rs`. Candidata da proporre a
 Boa, dove il limite serve a tutti.
+
+## Le ricorsioni si fermano prima che finisca lo stack
+
+In `src/native_stack.rs` (nuovo), `vm/mod.rs` (`check_native_stack`,
+`check_runtime_limits`), `object/internal_methods/mod.rs`,
+`object/operations.rs` e, in `builtins/`, `array`, `function`, `json`, `proxy`.
+
+**Il problema.** Il tetto di Boa conta le chiamate che rientrano nella macchina
+virtuale. Quello che ricorre solo in Rust gli sfugge: un `Proxy` di un `Proxy`,
+`flat`, `JSON.stringify` di valori annidati, gli iteratori concatenati, la
+ricerca lungo i prototipi. Lo stack finiva e il processo si chiudeva. Inoltre il
+tetto dava un errore che JavaScript non può prendere, mentre nei browser è un
+`RangeError` normale.
+
+**La correzione.** Come V8, si guarda quanto stack è rimasto:
+
+- a uno script va al massimo metà dello stack libero quando nasce il `Context`.
+  L'altra metà serve a chi gira tra un controllo e l'altro: il parser,
+  un'impaginazione chiesta dallo script, la costruzione dell'errore;
+- il controllo sta all'inizio di ogni chiamata, e nelle funzioni che ricorrono
+  senza chiamarne;
+- l'errore è `RangeError: Maximum call stack size exceeded`, anche per il numero
+  di chiamate e per lo stack dei valori. Si può prendere con `catch`. Uno script
+  che così non finisce mai si ferma con il segnale di interruzione;
+- `IsArray` e `GetFunctionRealm` sono diventati cicli;
+- il nome di una funzione legata più volte (`bind`) smette di crescere dopo 8192
+  caratteri: con un "bound" in più a ogni passaggio, un milione di `bind`
+  chiedeva terabyte. V8 scrive il nome solo quando qualcuno lo legge;
+- il parser riceve metà dello stack ancora libero (`parser_of`), e il suo
+  errore per il codice troppo annidato diventa lo stesso `RangeError` (vedi
+  `vendor/boa_parser/PATCH.md`);
+- `JSON.parse` controlla il testo senza costruirne il valore: la libreria si
+  fermava a 128 livelli, e rifiutava i numeri come `1e999`.
+
+Un `unsafe`: `GetCurrentThreadStackLimits` di Windows, che dice dove finisce lo
+stack. Sugli altri sistemi si assumono 2 MB, lo stack dei thread di Rust. Tre
+test di Boa si aspettavano l'errore che non si prende: ora si aspettano il
+`RangeError`. Test in `src/native_stack.rs` e in
+`packages/blitz-vibey-script/tests/recursion.rs`.

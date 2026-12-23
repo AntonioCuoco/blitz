@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId};
+use blitz_dom::{DocumentMutator, HtmlParserProvider, MAX_TREE_DEPTH, NodeId};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -61,6 +61,9 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// [`MAX_PARSER_DEPTH`]) costs O(1) per element instead of a walk to the root.
     depths: RefCell<std::collections::HashMap<NodeId, usize>>,
 
+    /// The depth beyond which elements become siblings.
+    max_depth: usize,
+
     /// Parsing a whole document (not `innerHTML`): its first `<base href>`
     /// sets the document's base URL. `None` once a `<base>` has been seen.
     base_pending: Cell<Option<bool>>,
@@ -91,15 +94,16 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
 /// `kMaximumHTMLParserDOMTreeDepth`). Deeper elements become siblings.
 pub const MAX_PARSER_DEPTH: usize = 512;
 
-/// The number of ancestors of `node`.
-fn depth(mutr: &DocumentMutator<'_>, node: NodeId) -> usize {
-    let mut depth = 0;
-    let mut current = node;
-    while let Some(parent) = mutr.parent_id(current) {
-        depth += 1;
-        current = parent;
-    }
-    depth
+/// How deep the parser may go for the `innerHTML` of an element with
+/// `element_depth` ancestors: the content adds to the depth of the element, and
+/// a page can repeat it at the innermost element each time.
+///
+/// The parser counts from the document, whose child is the root of the
+/// fragment: below 2 not even the children of the element would remain.
+fn max_fragment_depth(element_depth: usize) -> usize {
+    MAX_TREE_DEPTH
+        .saturating_sub(element_depth)
+        .clamp(2, MAX_PARSER_DEPTH)
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -110,6 +114,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
             depths: RefCell::new(std::collections::HashMap::new()),
+            max_depth: MAX_PARSER_DEPTH,
             base_pending: Cell::new(Some(false)),
             current_line: Cell::new(1),
             script_lines: Rc::new(RefCell::new(HashMap::new())),
@@ -195,7 +200,9 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         element_id: NodeId,
         html: &str,
     ) {
-        let sink = DocumentHtmlParser::new(mutr);
+        let max_depth = max_fragment_depth(mutr.doc.node_depth(element_id));
+        let mut sink = DocumentHtmlParser::new(mutr);
+        sink.max_depth = max_depth;
 
         let opts = ParseOpts {
             tokenizer: TokenizerOpts::default(),
@@ -299,7 +306,7 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         match child {
             NodeOrText::AppendNode(id) => {
                 // Like Blink, cap the depth of the parsed tree: below
-                // MAX_PARSER_DEPTH, elements are attached to the parent's parent.
+                // `max_depth`, elements are attached to the parent's parent.
                 // Style, layout and paint recurse along the tree, so an
                 // unbounded depth (`<div>` x 20000) would overflow the stack.
                 let (parent, parent_depth) = {
@@ -307,9 +314,9 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
                     let mut depths = self.depths.borrow_mut();
                     let parent_depth = *depths
                         .entry(*parent_id)
-                        .or_insert_with(|| depth(&mutr, *parent_id));
+                        .or_insert_with(|| mutr.doc.node_depth(*parent_id));
                     match mutr.parent_id(*parent_id) {
-                        Some(grandparent) if parent_depth >= MAX_PARSER_DEPTH => {
+                        Some(grandparent) if parent_depth >= self.max_depth => {
                             (grandparent, parent_depth - 1)
                         }
                         _ => (*parent_id, parent_depth),

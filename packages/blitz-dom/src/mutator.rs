@@ -935,6 +935,7 @@ impl DocumentMutator<'_> {
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
         let index = insert_children_fn(new_parent, child_ids);
+        self.doc.raise_height_bounds(parent_id, child_ids);
 
         if new_parent_is_in_document {
             self.restyle_for_child_list_change(parent_id, index..index + child_ids.len());

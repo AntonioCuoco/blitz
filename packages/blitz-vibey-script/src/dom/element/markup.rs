@@ -92,6 +92,9 @@ pub(super) fn set_inner_html(
     let ctx = dom_ctx(context)?;
     let node_id = template_contents_or_self(&ctx, this_node_id(this)?);
     let html = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    if !html.is_empty() {
+        crate::dom::node::check_room_for_children(&ctx, context, node_id)?;
+    }
 
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();

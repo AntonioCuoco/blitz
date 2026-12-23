@@ -105,6 +105,7 @@ pub mod value;
 pub mod vm;
 
 mod host_defined;
+mod native_stack;
 mod sys;
 
 mod spanned_source_text;

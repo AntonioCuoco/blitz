@@ -28,7 +28,7 @@ use boa_ast::{
     scope::Scope,
 };
 use boa_gc::Gc;
-use boa_parser::{Parser, Source};
+use boa_parser::Source;
 
 use super::{BuiltInBuilder, IntrinsicObject};
 
@@ -124,7 +124,7 @@ impl Eval {
         let x = x.to_vec();
         let source = Source::from_utf16(&x);
 
-        let mut parser = Parser::new(source);
+        let mut parser = crate::native_stack::parser_of(source);
         parser.set_identifier(context.next_parser_identifier());
         if strict {
             parser.set_strict();

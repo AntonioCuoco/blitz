@@ -510,16 +510,10 @@ fn arg_node_ids(
     Ok(node_ids)
 }
 
-/// The deepest level at which script may insert nodes. Style, layout and paint
-/// recurse along the tree, so script-built trees of unbounded depth would
-/// overflow the stack and take the whole process down. The HTML parser caps
-/// its trees at 512 levels (see `blitz_html::MAX_PARSER_DEPTH`).
-pub(crate) const MAX_SCRIPT_DEPTH: usize = 1024;
-
 /// The DOM's "ensure pre-insertion validity" checks that matter for the
 /// integrity of the tree: no cycles (a node inserted into its own subtree), no
 /// children for text and comments, no documents as children. Plus a depth
-/// limit ([`MAX_SCRIPT_DEPTH`]). Throws `HierarchyRequestError`.
+/// limit ([`blitz_dom::MAX_TREE_DEPTH`]). Throws `HierarchyRequestError`.
 fn check_insert(
     ctx: &crate::state::DomCtx,
     context: &mut Context,
@@ -539,6 +533,23 @@ fn check_insert(
         None => Ok(()),
     }
 }
+
+/// Refuses content for `parent_id` when its children would be beyond
+/// [`blitz_dom::MAX_TREE_DEPTH`]. For what the parser builds, which stays
+/// within the limit as long as there is room for one level.
+pub(crate) fn check_room_for_children(
+    ctx: &crate::state::DomCtx,
+    context: &mut Context,
+    parent_id: NodeId,
+) -> JsResult<()> {
+    let depth = ctx.doc.borrow().node_depth(parent_id);
+    if depth >= blitz_dom::MAX_TREE_DEPTH {
+        return Err(super::dom_exception(context, "HierarchyRequestError", TOO_DEEP));
+    }
+    Ok(())
+}
+
+const TOO_DEEP: &str = "the tree would be nested too deeply";
 
 fn hierarchy_problem(
     doc: &blitz_dom::BaseDocument,
@@ -566,8 +577,11 @@ fn hierarchy_problem(
             return Some("a document cannot be inserted into another node");
         }
     }
-    if ancestors.len() > MAX_SCRIPT_DEPTH {
-        return Some("the tree would be nested too deeply");
+    let too_deep = |node_id: &NodeId| {
+        doc.get_node(*node_id).is_some() && !doc.subtree_fits_at_depth(*node_id, ancestors.len())
+    };
+    if node_ids.iter().any(too_deep) {
+        return Some(TOO_DEEP);
     }
     None
 }

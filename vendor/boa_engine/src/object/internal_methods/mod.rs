@@ -693,7 +693,10 @@ pub(crate) fn ordinary_has_property(
             // 5. If parent is not null, then
             // a. Return ? parent.[[HasProperty]](P).
             // 6. Return false.
-            .map_or(Ok(false), |obj| obj.__has_property__(key, context))
+            .map_or(Ok(false), |obj| {
+                context.check_native_stack()?;
+                obj.__has_property__(key, context)
+            })
     }
 }
 
@@ -720,6 +723,7 @@ pub(crate) fn ordinary_get(
                 context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
                 // c. Return ? parent.[[Get]](P, Receiver).
+                context.check_native_stack()?;
                 parent.__get__(key, receiver, context)
             }
             // b. If parent is null, return undefined.
@@ -773,6 +777,7 @@ pub(crate) fn ordinary_try_get(
                 context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
                 // c. Return ? parent.[[Get]](P, Receiver).
+                context.check_native_stack()?;
                 parent.__try_get__(key, receiver, context)
             }
             // b. If parent is null, return undefined.
@@ -834,6 +839,7 @@ pub(crate) fn ordinary_set(
         context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
         // i. Return ? parent.[[Set]](P, V, Receiver).
+        context.check_native_stack()?;
         return parent.__set__(key, value, receiver, context);
     }
     // c. Else,

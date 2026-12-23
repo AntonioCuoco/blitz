@@ -9,6 +9,7 @@ use crate::{
     builtins::promise::{PromiseCapability, ResolvingFunctions},
     environments::EnvironmentStack,
     error::RuntimeLimitError,
+    native_stack::{NativeStackLimit, stack_overflow_error},
     object::JsFunction,
     realm::Realm,
     script::Script,
@@ -84,6 +85,9 @@ pub struct Vm {
     /// This eliminates the conversion between [`crate::JsNativeError`] and [`crate::JsValue`] if not needed.
     pub(crate) pending_exception: Option<JsError>,
     pub(crate) runtime_limits: RuntimeLimits,
+
+    /// Iris patch: how deep the native stack may get, see [`NativeStackLimit`].
+    pub(crate) native_stack_limit: NativeStackLimit,
 
     /// Iris patch: set (from any thread) to stop the running script, see
     /// [`Context::interrupt_signal`].
@@ -424,6 +428,7 @@ impl Vm {
             return_value: JsValue::undefined(),
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
+            native_stack_limit: NativeStackLimit::of_current_thread(),
             interrupt_signal: Arc::default(),
             native_active_function: None,
             host_call_depth: 0,
@@ -1030,9 +1035,20 @@ impl Context {
         Ok(())
     }
 
+    /// Iris patch: throws a `RangeError` if the native stack is getting full.
+    /// To be called by whatever recurses without calling a function.
+    #[inline(always)]
+    pub(crate) fn check_native_stack(&self) -> JsResult<()> {
+        self.vm.native_stack_limit.check()
+    }
+
     /// Checks if we haven't exceeded the defined runtime limits.
+    ///
+    /// Iris patch: too many calls are the `RangeError` of V8, which scripts can
+    /// catch. A script which goes on forever can be stopped by the host.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
         self.check_interrupt_signal()?;
+        self.check_native_stack()?;
 
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
@@ -1041,11 +1057,11 @@ impl Context {
         // Subtract 1 to exclude the dummy frame at index 0.
         let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
         if self.vm.runtime_limits.recursion_limit() <= recursion_depth {
-            return Err(RuntimeLimitError::Recursion.into());
+            return Err(stack_overflow_error().into());
         }
         // Must throw if the stack size exceeds the defined maximum length.
         if self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len() {
-            return Err(RuntimeLimitError::StackSize.into());
+            return Err(stack_overflow_error().into());
         }
 
         Ok(())

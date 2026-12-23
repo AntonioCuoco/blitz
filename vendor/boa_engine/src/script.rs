@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashMap;
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
-use boa_parser::{Parser, Source, source::ReadChar};
+use boa_parser::{Source, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsResult, JsString, JsValue, Module, SpannedSourceText,
@@ -90,7 +90,7 @@ impl Script {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
-        let mut parser = Parser::new(src);
+        let mut parser = crate::native_stack::parser_of(src);
         parser.set_identifier(context.next_parser_identifier());
         if context.is_strict() {
             parser.set_strict();

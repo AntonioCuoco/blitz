@@ -60,8 +60,6 @@ pub(crate) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/intl.js"),
     "
 ",
-    include_str!("bootstrap/limits.js"),
-    "\n",
     include_str!("bootstrap/documents.js"),
     "\n",
     include_str!("bootstrap/elements.js"),
@@ -92,17 +90,12 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
             None => JsValue::null(),
         })
     });
-    register_global_fn(context, "__blitz_json_depth", 1, |_, args, context| {
-        let text = args
-            .first()
-            .cloned()
-            .unwrap_or_default()
-            .to_string(context)?
-            .to_std_string_lossy();
-        Ok(JsValue::from(
-            crate::limits::nesting_depth(&text, false) as u32
-        ))
-    });
+    register_global_fn(
+        context,
+        "__blitz_check_clone_depth",
+        1,
+        crate::clone_depth::check_clone_depth,
+    );
     register_global_fn(
         context,
         "__blitz_parse_search_params",

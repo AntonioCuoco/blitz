@@ -93,7 +93,6 @@ impl ModuleLoader for BlitzModuleLoader {
                 JsNativeError::typ().with_message(format!("failed to fetch module {url}: {error}")),
             )
         })?;
-        crate::limits::check_source(&code)?;
         let source = Source::from_reader(code.as_bytes(), Some(Path::new(url.as_str())));
         let module = Module::parse(source, None, &mut context.borrow_mut())?;
         self.insert(url, module.clone());
@@ -180,9 +179,7 @@ impl ScriptRuntime {
         let path = url.map(|url| Path::new(url.as_str()));
         let source = Source::from_reader(code.as_bytes(), path);
 
-        let parsed = crate::limits::check_source(code)
-            .and_then(|()| Module::parse(source, None, &mut self.context));
-        let module = match parsed {
+        let module = match Module::parse(source, None, &mut self.context) {
             Ok(module) => module,
             Err(error) => {
                 report_js_error(&self.ctx, &mut self.context, &description, &error);

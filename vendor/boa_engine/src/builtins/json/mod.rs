@@ -35,7 +35,7 @@ use crate::{
     value::IntegerOrInfinity,
     vm::{CallFrame, CallFrameFlags, source_info::SourcePath},
 };
-use boa_parser::{Parser, Source};
+use boa_parser::Source;
 
 use super::{BuiltInBuilder, IntrinsicObject};
 
@@ -244,7 +244,8 @@ impl Json {
 
         // 2. Parse ! StringToCodePoints(jsonString) as a JSON text as specified in ECMA-404.
         //    Throw a SyntaxError exception if it is not a valid JSON text as defined in that specification.
-        if let Err(e) = serde_json::from_str::<serde_json::Value>(&json_string) {
+        //    Iris patch: checked without building the value, which refuses more than 128 levels.
+        if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(&json_string) {
             return Err(JsNativeError::syntax().with_message(e.to_string()).into());
         }
 
@@ -256,7 +257,7 @@ impl Json {
 
         // 4-10. Parse and evaluate the script
         let source = Source::from_bytes(&script_string);
-        let mut parser = Parser::new(source);
+        let mut parser = crate::native_stack::parser_of(source);
         parser.set_json_parse();
 
         // Use parse_script_with_source to get SourceText for span-based source extraction
@@ -367,6 +368,9 @@ impl Json {
         source_node: Option<&JsonNode>,
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // Iris patch: nested values recurse without calling any function
+        context.check_native_stack()?;
+
         // 1. Let val be ? Get(holder, name).
         let val = holder.get(name.clone(), context)?;
 
@@ -768,6 +772,9 @@ impl Json {
         holder: &JsObject,
         context: &mut Context,
     ) -> JsResult<Option<JsString>> {
+        // Iris patch: nested values recurse without calling any function
+        context.check_native_stack()?;
+
         // 1. Let value be ? Get(holder, key).
         let mut value = holder.get(key.clone(), context)?;
 

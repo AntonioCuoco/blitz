@@ -342,6 +342,8 @@ wgpu_context = { workspace = true }
 # e in vendor/boa_engine/PATCH.md: `sort` con un confronto incoerente, le date nei
 # formati dei browser, un tetto alla stampa dei valori, il segnale che ferma uno script
 # e la lunghezza massima delle stringhe.
+# In vendor/boa_parser/PATCH.md: un tetto a quanto è annidato il codice.
 [patch."https://github.com/DioxusLabs/boa"]
 boa_ast = { path = "vendor/boa_ast" }
 boa_engine = { path = "vendor/boa_engine" }
+boa_parser = { path = "vendor/boa_parser" }

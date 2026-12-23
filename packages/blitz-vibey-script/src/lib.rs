@@ -31,6 +31,7 @@
 
 mod animation_frames;
 mod clock;
+mod clone_depth;
 mod compat;
 mod detached;
 mod document;
@@ -42,7 +43,6 @@ mod inner_text;
 mod inserted_scripts;
 mod interruption;
 mod jobs;
-mod limits;
 mod memory;
 mod network;
 mod promise_rejections;
