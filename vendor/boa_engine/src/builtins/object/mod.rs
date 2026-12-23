@@ -31,6 +31,7 @@ use crate::{
     property::{Attribute, PropertyDescriptor, PropertyKey, PropertyNameKind},
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::concat_strings,
     symbol::JsSymbol,
     value::JsValue,
 };
@@ -868,7 +869,7 @@ impl OrdinaryObject {
         let tag = tag.as_ref().map_or(builtin_tag, JsString::as_str);
 
         // 17. Return the string-concatenation of "[object ", tag, and "]".
-        Ok(js_string!(js_str!("[object "), tag, js_str!("]")).into())
+        Ok(concat_strings(&[js_str!("[object "), tag, js_str!("]")])?.into())
     }
 
     /// `Object.prototype.toLocaleString( [ reserved1 [ , reserved2 ] ] )`

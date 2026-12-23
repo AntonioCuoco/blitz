@@ -32,6 +32,7 @@ use crate::{
     property::{Attribute, PropertyDescriptor, PropertyKey},
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::{check_string_length, concat_strings},
     symbol::JsSymbol,
     value::IntegerOrInfinity,
     vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock},
@@ -486,6 +487,12 @@ impl BuiltInFunctionObject {
             //         ii. Set P to the string-concatenation of P, "," (a comma), and nextArgString.
             //         iii. Set k to k + 1.
 
+            check_string_length(
+                param_list
+                    .iter()
+                    .fold(0usize, |length, param| length.saturating_add(param.len() + 1)),
+            )?;
+
             // TODO: Replace with standard `Iterator::intersperse` iterator method when it's stabilized.
             //       See: <https://github.com/rust-lang/rust/issues/79524>
             let parameters = itertools::Itertools::intersperse(
@@ -869,9 +876,12 @@ impl BuiltInFunctionObject {
                     value.to_string(context)?
                 }
             };
-            return Ok(
-                js_string!(js_str!("function "), &name, js_str!("() { [native code] }")).into(),
-            );
+            return Ok(concat_strings(&[
+                js_str!("function "),
+                name.as_str(),
+                js_str!("() { [native code] }"),
+            ])?
+            .into());
         } else if object.is::<Proxy>() || object.is::<BoundFunction>() {
             return Ok(js_string!("function () { [native code] }").into());
         }
@@ -931,9 +941,9 @@ pub(crate) fn set_function_name(
             // b. If description is undefined, set name to the empty String.
             // c. Else, set name to the string-concatenation of "[", description, and "]".
             sym.description().map_or_else(
-                || js_string!(),
-                |desc| js_string!(js_str!("["), &desc, js_str!("]")),
-            )
+                || Ok(js_string!()),
+                |desc| concat_strings(&[js_str!("["), desc.as_str(), js_str!("]")]),
+            )?
         }
         PropertyKey::String(string) => string.clone(),
         PropertyKey::Index(index) => js_string!(format!("{}", index.get())),
@@ -949,7 +959,7 @@ pub(crate) fn set_function_name(
 
     // 5. If prefix is present, then
     if let Some(prefix) = prefix {
-        name = js_string!(prefix, js_str!(" "), &name);
+        name = concat_strings(&[prefix, js_str!(" "), name.as_str()])?;
         // b. If F has an [[InitialName]] internal slot, then
         // i. Optionally, set F.[[InitialName]] to name.
         // todo: implement [[InitialName]] for builtins

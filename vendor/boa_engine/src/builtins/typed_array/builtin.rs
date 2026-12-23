@@ -24,6 +24,7 @@ use crate::{
     property::{Attribute, PropertyNameKind},
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::StringAccumulator,
     value::IntegerOrInfinity,
 };
 use crate::{builtins::array_buffer::utils::memmove_naive, value::JsVariant};
@@ -1210,7 +1211,7 @@ impl BuiltinTypedArray {
         };
 
         // 6. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize);
+        let mut r = StringAccumulator::new();
 
         // 7. Let k be 0.
         // 8. Repeat, while k < len,
@@ -1218,7 +1219,7 @@ impl BuiltinTypedArray {
         for k in 0..len {
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
-                r.extend(sep.iter());
+                r.push_str(sep.as_str())?;
             }
 
             // b. Let element be ! Get(O, ! ToString(𝔽(k))).
@@ -1227,12 +1228,12 @@ impl BuiltinTypedArray {
             // c. If element is undefined, let next be the empty String; otherwise, let next be ! ToString(element).
             // d. Set R to the string-concatenation of R and next.
             if !element.is_undefined() {
-                r.extend(element.to_string(context)?.iter());
+                r.push_str(element.to_string(context)?.as_str())?;
             }
         }
 
         // 9. Return R.
-        Ok(js_string!(&r[..]).into())
+        Ok(r.into_string().into())
     }
 
     /// `%TypedArray%.prototype.keys ( )`
@@ -2535,11 +2536,11 @@ impl BuiltinTypedArray {
             }
         };
 
-        let mut r = Vec::with_capacity((len + len.saturating_sub(1)) as usize);
+        let mut r = StringAccumulator::new();
 
         for k in 0..len {
             if k > 0 {
-                r.extend(separator.iter());
+                r.push_str(separator.as_str())?;
             }
 
             let next_element = array.get(k, context)?;
@@ -2555,11 +2556,11 @@ impl BuiltinTypedArray {
                     )?
                     .to_string(context)?;
 
-                r.extend(s.iter());
+                r.push_str(s.as_str())?;
             }
         }
 
-        Ok(js_string!(&r[..]).into())
+        Ok(r.into_string().into())
     }
 
     /// `%TypedArray%.prototype.values ( )`

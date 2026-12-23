@@ -164,3 +164,38 @@ solo di funzioni native non passa né da un ciclo né da una funzione JavaScript
 
 Nessun `unsafe`. Test in `packages/blitz-vibey-script/tests/interruption.rs`.
 Candidata da proporre a Boa.
+
+## La lunghezza massima delle stringhe
+
+In `src/string_limit.rs` (nuovo) e in ogni funzione che costruisce una stringa
+più lunga dei suoi pezzi: `value/operations.rs`, `vm/opcode/concat/mod.rs`,
+`native_function/mod.rs` e, in `builtins/`, `array`, `bigint`, `error`,
+`escape`, `function`, `json`, `object`, `regexp`, `string`, `typed_array`, `uri`.
+
+**Il problema.** Il limite era `u32::MAX` caratteri, e lo controllavano solo
+`repeat`, `padStart` e `padEnd`. Le altre vie (`+`, template, `concat`, `join`,
+`replace`, `JSON.stringify`...) chiedevano la memoria e basta. I costruttori di
+`boa_string` non possono dare un errore: se la memoria manca, il processo si
+chiude. `s += s` in un ciclo bastava, e `staging/sm/String/replace-math.js` di
+test262 chiedeva 32 GB. In più `join` riservava il posto per la `length`
+dichiarata dall'oggetto: `[].join.call({ length: 2 ** 53 - 1 })` era un panic.
+`repeat` e `join` tenevano prima una lista con una voce per ogni pezzo: 6 GB
+per `'x'.repeat(2 ** 28)`.
+
+**La correzione.** Il limite è quello di V8 a 64 bit, 2^29 - 24, con lo stesso
+errore (`RangeError: Invalid string length`), dato **prima** di allocare:
+
+- `concat_strings` per chi conosce già tutti i pezzi;
+- `StringAccumulator` per chi li trova strada facendo: tiene un byte per
+  carattere finché può, quindi molti risultati occupano la metà;
+- `check_case_mapped_length` e `check_normalized_length` misurano prima il
+  risultato di `toUpperCase` e `normalize`, solo per le stringhe enormi;
+- il valore di ogni funzione nativa si controlla quando torna al JavaScript
+  (`native_function/mod.rs`): vale anche per le funzioni di chi ospita Boa.
+
+`JSON.stringify` unisce gli elementi man mano, invece di tenerli tutti e unirli
+alla fine. `GetSubstitution` restituisce subito un testo senza `$`.
+
+Nessun `unsafe`. Test in `src/string_limit.rs` e in
+`packages/blitz-vibey-script/tests/string_limit.rs`. Candidata da proporre a
+Boa, dove il limite serve a tutti.

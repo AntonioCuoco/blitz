@@ -160,8 +160,7 @@ fn repeat_throws_when_count_overflows_max_length() {
     run_test_actions([TestAction::assert_native_error(
         "'x'.repeat(2 ** 64)",
         JsNativeErrorKind::Range,
-        "repeat count must be a positive finite number \
-                  that doesn't overflow the maximum string length (2^32 - 1)",
+        "Invalid string length",
     )]);
 }
 

@@ -1,5 +1,7 @@
 use super::RegisterOperand;
-use crate::{Context, JsResult, JsString, vm::opcode::Operation};
+use crate::{
+    Context, JsResult, JsString, string_limit::concat_strings, vm::opcode::Operation,
+};
 use thin_vec::ThinVec;
 
 /// `ConcatToString` implements the Opcode Operation for `Opcode::ConcatToString`
@@ -21,7 +23,7 @@ impl ConcatToString {
             let val = context.vm.get_register(value.into()).clone();
             strings.push(val.to_string(context)?);
         }
-        let s = JsString::concat_array(&strings.iter().map(JsString::as_str).collect::<Vec<_>>());
+        let s = concat_strings(&strings.iter().map(JsString::as_str).collect::<Vec<_>>())?;
         context.vm.set_register(string.into(), s.into());
         Ok(())
     }

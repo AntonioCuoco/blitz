@@ -22,6 +22,7 @@ use crate::{
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::check_string_length,
     symbol::JsSymbol,
     value::{IntegerOrInfinity, PreferredType},
 };
@@ -205,6 +206,13 @@ impl BigInt {
         if radix_mv == 10 {
             return Ok(js_string!(x.to_string()).into());
         }
+
+        // Iris patch: a radix of at most 4 can need more digits than a string
+        // may have. Every digit holds at most `bits_per_digit` bits.
+        let bits_per_digit = u64::from((radix_mv as u32).next_power_of_two().ilog2());
+        check_string_length(
+            usize::try_from(x.as_inner().bits() / bits_per_digit).unwrap_or(usize::MAX),
+        )?;
 
         // 1. Let x be ? thisBigIntValue(this value).
         // 6. Return the String representation of this Number value using the radix specified by radixMV.

@@ -29,6 +29,7 @@ use crate::{
     property::{Attribute, PropertyDescriptor, PropertyKey, PropertyNameKind},
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::{StringAccumulator, check_string_length},
     symbol::JsSymbol,
     value::{IntegerOrInfinity, JsValue},
 };
@@ -1001,14 +1002,22 @@ impl Array {
             separator.to_string(context)?
         };
 
+        // Iris patch: `len` is whatever the object says, so no room is made for it
+        // in advance. If the separators alone are too long, so is the result.
+        check_string_length(
+            usize::try_from(len.saturating_sub(1))
+                .unwrap_or(usize::MAX)
+                .saturating_mul(separator.len()),
+        )?;
+
         // 5. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        let mut r = StringAccumulator::new();
         // 6. Let k be 0.
         // 7. Repeat, while k < len,
         for k in 0..len {
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
-                r.push(separator.clone());
+                r.push_str(separator.as_str())?;
             }
             // b. Let element be ? Get(O, ! ToString(𝔽(k))).
             let element = o.get(k, context)?;
@@ -1019,11 +1028,11 @@ impl Array {
                 element.to_string(context)?
             };
             // d. Set R to the string-concatenation of R and next.
-            r.push(next.clone());
+            r.push_str(next.as_str())?;
             // e. Set k to k + 1.
         }
         // 8. Return R.
-        Ok(js_string!(&r[..]).into())
+        Ok(r.into_string().into())
     }
 
     /// `Array.prototype.toString( separator )`
@@ -2201,7 +2210,7 @@ impl Array {
         };
 
         // 4. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        let mut r = StringAccumulator::new();
 
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
@@ -2209,7 +2218,7 @@ impl Array {
             // a. If k > 0, then
             if k > 0 {
                 // i. Set R to the string-concatenation of R and separator.
-                r.extend(separator.iter());
+                r.push_str(separator.as_str())?;
             }
 
             // b. Let nextElement be ? Get(array, ! ToString(k)).
@@ -2227,12 +2236,12 @@ impl Array {
                     .to_string(context)?;
 
                 // ii. Set R to the string-concatenation of R and S.
-                r.extend(s.iter());
+                r.push_str(s.as_str())?;
             }
             //     d. Increase k by 1.
         }
         // 7. Return R.
-        Ok(js_string!(&r[..]).into())
+        Ok(r.into_string().into())
     }
 
     /// Gets the delete count of a splice operation.

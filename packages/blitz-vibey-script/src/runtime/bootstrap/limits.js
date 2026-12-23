@@ -1,11 +1,9 @@
 // Limits that keep hostile or broken pages from aborting the process (see
-// limits.rs). JSON.parse and JSON.stringify recurse natively in Boa, and a
-// huge string allocation aborts instead of throwing: refuse them first, with
-// the errors browsers throw.
+// limits.rs). JSON.parse and JSON.stringify recurse natively in Boa: refuse
+// first what is nested too deeply, with the errors browsers throw. The length
+// of strings is limited by Boa itself (vendor/boa_engine/src/string_limit.rs).
 (function () {
     const MAX_NESTING = 1000;
-    // V8's maximum string length.
-    const MAX_STRING = (1 << 29) - 24;
 
     const parse = JSON.parse;
     Object.defineProperty(JSON, "parse", {
@@ -49,21 +47,4 @@
         writable: true,
         configurable: true,
     });
-
-    const guard = (name, length) => {
-        const original = String.prototype[name];
-        Object.defineProperty(String.prototype, name, {
-            value: {
-                [name](...args) {
-                    if (length(String(this), args) > MAX_STRING) throw new RangeError("Invalid string length");
-                    return original.apply(this, args);
-                },
-            }[name],
-            writable: true,
-            configurable: true,
-        });
-    };
-    guard("repeat", (s, [count]) => s.length * (Number(count) || 0));
-    guard("padStart", (s, [max]) => Number(max) || 0);
-    guard("padEnd", (s, [max]) => Number(max) || 0);
 })();

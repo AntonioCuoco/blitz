@@ -22,6 +22,7 @@ use crate::{
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
+    string_limit::{StringAccumulator, concat_strings, invalid_string_length},
     vm::{
         NativeSourceInfo,
         shadow_stack::{ErrorStack, ShadowEntry},
@@ -317,14 +318,12 @@ impl Error {
         // 5. Let stackString be an implementation-defined String value representing the call stack.
         // 6. Return stackString.
         if let Some(backtrace) = error_data.stack.0.backtrace() {
-            let stack_string = backtrace
-                .iter()
-                .rev()
-                .fold(String::new(), |mut output, entry| {
-                    let _ = writeln!(&mut output, "    at {}", entry.display(true));
-                    output
-                });
-            return Ok(js_string!(stack_string).into());
+            let mut stack_string = StringAccumulator::new();
+            for entry in backtrace.iter().rev() {
+                writeln!(stack_string, "    at {}", entry.display(true))
+                    .map_err(|_| invalid_string_length())?;
+            }
+            return Ok(stack_string.into_string().into());
         }
 
         // 7. If no stack trace is available, return undefined.
@@ -416,7 +415,7 @@ impl Error {
 
         // 9. Return the string-concatenation of name, the code unit 0x003A (COLON),
         // the code unit 0x0020 (SPACE), and msg.
-        Ok(js_string!(&name, js_str!(": "), &msg).into())
+        Ok(concat_strings(&[name.as_str(), js_str!(": "), msg.as_str()])?.into())
     }
 
     /// [`Error.isError`][spec].

@@ -108,6 +108,7 @@ mod host_defined;
 mod sys;
 
 mod spanned_source_text;
+mod string_limit;
 use spanned_source_text::SourceText;
 pub use spanned_source_text::SpannedSourceText;
 

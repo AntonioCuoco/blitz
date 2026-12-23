@@ -13,27 +13,24 @@
 //! [json]: https://www.json.org/json-en.html
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON
 
-use std::{borrow::Cow, iter::once};
-
 use rustc_hash::FxHashSet;
 
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, Gc, Trace};
-use boa_macros::utf16;
-use itertools::Itertools;
 
 use crate::JsExpect;
 use crate::{
-    Context, JsArgs, JsBigInt, JsData, JsResult, JsString, JsValue, SpannedSourceText,
+    Context, JsArgs, JsBigInt, JsData, JsResult, JsStr, JsString, JsValue, SpannedSourceText,
     builtins::BuiltInObject,
     bytecompiler::ByteCompiler,
     context::intrinsics::Intrinsics,
     error::JsNativeError,
-    js_string,
+    js_str, js_string,
     object::{IntegrityLevel, JsObject, internal_methods::InternalMethodPropertyContext},
     property::{Attribute, PropertyNameKind},
     realm::Realm,
     string::{CodePoint, StaticJsStrings},
+    string_limit::StringAccumulator,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
     vm::{CallFrame, CallFrameFlags, source_info::SourcePath},
@@ -839,7 +836,7 @@ impl Json {
 
         // 8. If Type(value) is String, return QuoteJSONString(value).
         if let Some(s) = value.as_string() {
-            return Ok(Some(Self::quote_json_string(&s)));
+            return Ok(Some(Self::quote_json_string(&s)?));
         }
 
         // 9. If Type(value) is Number, then
@@ -888,11 +885,10 @@ impl Json {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-quotejsonstring
-    fn quote_json_string(value: &JsString) -> JsString {
-        let mut buf = [0; 2];
+    fn quote_json_string(value: &JsString) -> JsResult<JsString> {
         // 1. Let product be the String value consisting solely of the code unit 0x0022 (QUOTATION MARK).
-        let mut product = Vec::with_capacity(value.len() + 2);
-        product.push('"' as u16);
+        let mut product = StringAccumulator::new();
+        product.push_char('"')?;
 
         // 2. For each code point C of ! StringToCodePoints(value), do
         for code_point in value.code_points() {
@@ -901,13 +897,13 @@ impl Json {
                 // i. Set product to the string-concatenation of product and the
                 // escape sequence for C as specified in the "Escape Sequence"
                 // column of the corresponding row.
-                CodePoint::Unicode('\u{0008}') => product.extend_from_slice(utf16!(r"\b")),
-                CodePoint::Unicode('\u{0009}') => product.extend_from_slice(utf16!(r"\t")),
-                CodePoint::Unicode('\u{000A}') => product.extend_from_slice(utf16!(r"\n")),
-                CodePoint::Unicode('\u{000C}') => product.extend_from_slice(utf16!(r"\f")),
-                CodePoint::Unicode('\u{000D}') => product.extend_from_slice(utf16!(r"\r")),
-                CodePoint::Unicode('\u{0022}') => product.extend_from_slice(utf16!(r#"\""#)),
-                CodePoint::Unicode('\u{005C}') => product.extend_from_slice(utf16!(r"\\")),
+                CodePoint::Unicode('\u{0008}') => product.push_str(js_str!(r"\b"))?,
+                CodePoint::Unicode('\u{0009}') => product.push_str(js_str!(r"\t"))?,
+                CodePoint::Unicode('\u{000A}') => product.push_str(js_str!(r"\n"))?,
+                CodePoint::Unicode('\u{000C}') => product.push_str(js_str!(r"\f"))?,
+                CodePoint::Unicode('\u{000D}') => product.push_str(js_str!(r"\r"))?,
+                CodePoint::Unicode('\u{0022}') => product.push_str(js_str!(r#"\""#))?,
+                CodePoint::Unicode('\u{005C}') => product.push_str(js_str!(r"\\"))?,
                 // b. Else if C has a numeric value less than 0x0020 (SPACE), or
                 // if C has the same numeric value as a leading surrogate or
                 // trailing surrogate, then
@@ -917,38 +913,38 @@ impl Json {
                 //     and UnicodeEscape(unit).
                 CodePoint::Unicode(c) if c < '\u{0020}' => {
                     let val = c as u16;
-                    product.extend_from_slice(&[
+                    product.push_utf16(&[
                         '\\' as u16,
                         'u' as u16,
                         to_hex_digit(val >> 12),
                         to_hex_digit((val >> 8) & 0xF),
                         to_hex_digit((val >> 4) & 0xF),
                         to_hex_digit(val & 0xF),
-                    ]);
+                    ])?;
                 }
                 CodePoint::UnpairedSurrogate(surr) => {
-                    product.extend_from_slice(&[
+                    product.push_utf16(&[
                         '\\' as u16,
                         'u' as u16,
                         to_hex_digit(surr >> 12),
                         to_hex_digit((surr >> 8) & 0xF),
                         to_hex_digit((surr >> 4) & 0xF),
                         to_hex_digit(surr & 0xF),
-                    ]);
+                    ])?;
                 }
                 // c. Else,
                 CodePoint::Unicode(c) => {
                     // i. Set product to the string-concatenation of product and ! UTF16EncodeCodePoint(C).
-                    product.extend_from_slice(c.encode_utf16(&mut buf));
+                    product.push_char(c)?;
                 }
             }
         }
 
         // 3. Set product to the string-concatenation of product and the code unit 0x0022 (QUOTATION MARK).
-        product.push('"' as u16);
+        product.push_char('"')?;
 
         // 4. Return product.
-        js_string!(&product[..])
+        Ok(product.into_string())
     }
 
     /// `25.5.2.4 SerializeJSONObject ( state, value )`
@@ -962,152 +958,56 @@ impl Json {
         value: &JsObject,
         context: &mut Context,
     ) -> JsResult<JsString> {
-        // 1. If state.[[Stack]] contains value, throw a TypeError exception because the structure is cyclical.
-        if !state.stack_set.insert(value.clone()) {
-            return Err(JsNativeError::typ()
-                .with_message("cyclic object value")
-                .into());
-        }
-
-        // 3. Let stepback be state.[[Indent]].
-        let stepback = state.indent.clone();
-
-        // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
-        state.indent = js_string!(&state.indent, &state.gap);
-
-        // 5. If state.[[PropertyList]] is not undefined, then
-        let k = if let Some(p) = &state.property_list {
-            // a. Let K be state.[[PropertyList]].
-            p.clone()
-        // 6. Else,
-        } else {
-            // a. Let K be ? EnumerableOwnPropertyNames(value, key).
-            let keys = value.enumerable_own_property_names(PropertyNameKind::Key, context);
-            // 11. Remove value from state.[[Stack]] on error.
-            let keys = match keys {
-                Ok(k) => k,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-            // Unwrap is safe, because EnumerableOwnPropertyNames with kind "key" only returns string values.
-            match keys
-                .iter()
-                .map(|v| {
-                    v.to_string(context)
-                        .js_expect("EnumerableOwnPropertyNames only returns strings")
-                })
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(k) => k,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e.into());
-                }
-            }
-        };
-
-        // 7. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(k.len());
-
-        // 8. For each element P of K, do
-        for p in &k {
-            // a. Let strP be ? SerializeJSONProperty(state, P, value).
-            let str_p = Self::serialize_json_property(state, p.clone(), value, context);
-            let str_p = match str_p {
-                Ok(v) => v,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-
-            // b. If strP is not undefined, then
-            if let Some(str_p) = str_p {
-                // i. Let member be QuoteJSONString(P).
-                let mut member = Self::quote_json_string(p).iter().collect::<Vec<_>>();
-
-                // ii. Set member to the string-concatenation of member and ":".
-                member.push(':' as u16);
-
-                // iii. If state.[[Gap]] is not the empty String, then
-                if !state.gap.is_empty() {
-                    // 1. Set member to the string-concatenation of member and the code unit 0x0020 (SPACE).
-                    member.push(' ' as u16);
-                }
-
-                // iv. Set member to the string-concatenation of member and strP.
-                member.extend(str_p.iter());
-
-                // v. Append member to partial.
-                partial.push(member);
-            }
-        }
-
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "{}".
-            js_string!("{}")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "{", properties, and "}".
-                let separator = utf16!(",");
-                let result = once(utf16!("{"))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        separator,
-                    ))
-                    .chain(once(utf16!("}")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
+        Self::serialize_nested(state, value, |state, stepback| {
+            // 5. If state.[[PropertyList]] is not undefined, then
+            let k = if let Some(p) = &state.property_list {
+                // a. Let K be state.[[PropertyList]].
+                p.clone()
+            // 6. Else,
             } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "{", the code
-                //      unit 0x000A (LINE FEED), state.[[Indent]], properties,
-                //      the code unit 0x000A (LINE FEED), stepback, and "}".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("{\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("}")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
+                // a. Let K be ? EnumerableOwnPropertyNames(value, key).
+                // Unwrap is safe, because EnumerableOwnPropertyNames with kind "key" only returns string values.
+                value
+                    .enumerable_own_property_names(PropertyNameKind::Key, context)?
+                    .iter()
+                    .map(|v| {
+                        v.to_string(context)
+                            .js_expect("EnumerableOwnPropertyNames only returns strings")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+
+            // 7. Let partial be a new empty List.
+            let mut partial = PartialJson::new('{', state)?;
+
+            // 8. For each element P of K, do
+            for p in &k {
+                // a. Let strP be ? SerializeJSONProperty(state, P, value).
+                let str_p = Self::serialize_json_property(state, p.clone(), value, context)?;
+
+                // b. If strP is not undefined, then
+                if let Some(str_p) = str_p {
+                    // i. Let member be QuoteJSONString(P).
+                    // v. Append member to partial.
+                    partial.start_element()?;
+                    partial.push(Self::quote_json_string(p)?.as_str())?;
+
+                    // ii. Set member to the string-concatenation of member and ":".
+                    partial.push(js_str!(":"))?;
+
+                    // iii. If state.[[Gap]] is not the empty String, then
+                    if !state.gap.is_empty() {
+                        // 1. Set member to the string-concatenation of member and the code unit 0x0020 (SPACE).
+                        partial.push(js_str!(" "))?;
+                    }
+
+                    // iv. Set member to the string-concatenation of member and strP.
+                    partial.push(str_p.as_str())?;
+                }
             }
-        };
 
-        // 12. Set state.[[Indent]] to stepback.
-        state.indent = stepback;
-
-        // 11. Remove value from state.[[Stack]].
-        let removed = state.stack_set.remove(value);
-        debug_assert!(removed);
-
-        // 13. Return final.
-        Ok(r#final)
+            partial.finish('}', state, stepback)
+        })
     }
 
     /// `25.5.2.5 SerializeJSONArray ( state, value )`
@@ -1120,6 +1020,41 @@ impl Json {
         state: &mut StateRecord,
         value: &JsObject,
         context: &mut Context,
+    ) -> JsResult<JsString> {
+        Self::serialize_nested(state, value, |state, stepback| {
+            // 6. Let len be ? LengthOfArrayLike(value).
+            let len = value.length_of_array_like(context)?;
+
+            // 5. Let partial be a new empty List.
+            let mut partial = PartialJson::new('[', state)?;
+
+            // 7. Let index be 0.
+            // 8. Repeat, while index < len,
+            for index in 0..len {
+                // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
+                let str_p = Self::serialize_json_property(state, index.into(), value, context)?;
+
+                // b. If strP is undefined, then
+                // i. Append "null" to partial.
+                // c. Else,
+                // i. Append strP to partial.
+                partial.start_element()?;
+                partial.push(str_p.as_ref().map_or(js_str!("null"), JsString::as_str))?;
+
+                // d. Set index to index + 1.
+            }
+
+            partial.finish(']', state, stepback)
+        })
+    }
+
+    /// The steps `SerializeJSONObject` and `SerializeJSONArray` share: `serialize`
+    /// runs with `value` on the stack and one more level of indentation, and gets
+    /// the indentation of the level around.
+    fn serialize_nested(
+        state: &mut StateRecord,
+        value: &JsObject,
+        serialize: impl FnOnce(&mut StateRecord, &JsString) -> JsResult<JsString>,
     ) -> JsResult<JsString> {
         // 1. If state.[[Stack]] contains value, throw a TypeError exception because the structure is cyclical.
         if !state.stack_set.insert(value.clone()) {
@@ -1134,97 +1069,7 @@ impl Json {
         // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
         state.indent = js_string!(&state.indent, &state.gap);
 
-        // 6. Let len be ? LengthOfArrayLike(value).
-        let len = match value.length_of_array_like(context) {
-            Ok(n) => n,
-            Err(e) => {
-                let removed = state.stack_set.remove(value);
-                debug_assert!(removed);
-                return Err(e);
-            }
-        };
-
-        // 5. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(len as usize);
-
-        // 7. Let index be 0.
-        let mut index = 0;
-
-        // 8. Repeat, while index < len,
-        while index < len {
-            // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
-            let str_p = Self::serialize_json_property(state, index.into(), value, context);
-            let str_p = match str_p {
-                Ok(v) => v,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-
-            // b. If strP is undefined, then
-            if let Some(str_p) = str_p {
-                // i. Append strP to partial.
-                partial.push(Cow::Owned(str_p.iter().collect::<_>()));
-            // c. Else,
-            } else {
-                // i. Append "null" to partial.
-                partial.push(Cow::Borrowed(utf16!("null")));
-            }
-
-            // d. Set index to index + 1.
-            index += 1;
-        }
-
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "[]".
-            js_string!("[]")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "[", properties, and "]".
-                let separator = utf16!(",");
-                let result = once(utf16!("["))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        separator,
-                    ))
-                    .chain(once(utf16!("]")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
-            } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "[", the code unit 0x000A (LINE FEED), state.[[Indent]], properties, the code unit 0x000A (LINE FEED), stepback, and "]".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("[\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("]")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            }
-        };
+        let serialized = serialize(state, &stepback);
 
         // 12. Set state.[[Indent]] to stepback.
         state.indent = stepback;
@@ -1234,7 +1079,63 @@ impl Json {
         debug_assert!(removed);
 
         // 13. Return final.
-        Ok(r#final)
+        serialized
+    }
+}
+
+/// Iris patch: the text of an array or object being serialized. The standard
+/// lists all the elements and joins them at the end; joining them on the way
+/// stops as soon as the text is too long, and keeps no copy of each element.
+struct PartialJson {
+    text: StringAccumulator,
+    /// What goes before each element but the first.
+    separator: JsString,
+    is_empty: bool,
+}
+
+impl PartialJson {
+    fn new(opening: char, state: &StateRecord) -> JsResult<Self> {
+        let mut text = StringAccumulator::new();
+        text.push_char(opening)?;
+        let separator = if state.gap.is_empty() {
+            // The code unit 0x002C (COMMA).
+            js_string!(",")
+        } else {
+            // The string-concatenation of the code unit 0x002C (COMMA),
+            // the code unit 0x000A (LINE FEED), and state.[[Indent]].
+            js_string!(js_str!(",\n"), &state.indent)
+        };
+        Ok(Self {
+            text,
+            separator,
+            is_empty: true,
+        })
+    }
+
+    /// To call before the text of each element.
+    fn start_element(&mut self) -> JsResult<()> {
+        let separator = if self.is_empty {
+            // Without the comma
+            self.separator.get_expect(1..)
+        } else {
+            self.separator.clone()
+        };
+        self.is_empty = false;
+        self.text.push_str(separator.as_str())
+    }
+
+    fn push(&mut self, text: JsStr<'_>) -> JsResult<()> {
+        self.text.push_str(text)
+    }
+
+    /// `stepback` is the indentation of the closing bracket.
+    fn finish(mut self, closing: char, state: &StateRecord, stepback: &JsString) -> JsResult<JsString> {
+        if !self.is_empty && !state.gap.is_empty() {
+            self.text.push_char('\n')?;
+            self.text.push_str(stepback.as_str())?;
+        }
+        self.text.push_char(closing)?;
+        Ok(self.text.into_string())
     }
 }
 

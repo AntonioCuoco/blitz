@@ -23,6 +23,7 @@ use crate::{
         },
     },
     realm::Realm,
+    string_limit::check_string_length,
 };
 
 mod continuation;
@@ -371,7 +372,13 @@ pub(crate) fn native_function_call(
 
     context.vm.shadow_stack.pop();
 
-    context.vm.stack.push(result?);
+    let value = result?;
+    // Iris patch: a function of the host may build a string longer than any
+    // string may be. Whatever the way, no script gets to see one.
+    if let Some(string) = value.as_string() {
+        check_string_length(string.len())?;
+    }
+    context.vm.stack.push(value);
 
     Ok(CallValue::Complete)
 }

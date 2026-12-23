@@ -19,10 +19,10 @@ use crate::{
     property::{Attribute, PropertyDescriptor},
     realm::Realm,
     string::{CodePoint, StaticJsStrings},
+    string_limit::{MAX_STRING_LENGTH, StringAccumulator, check_string_length, concat_strings},
     symbol::JsSymbol,
     value::IntegerOrInfinity,
 };
-use boa_macros::utf16;
 
 use cow_utils::CowUtils;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
@@ -55,6 +55,59 @@ mod tests;
 pub(crate) enum Placement {
     Start,
     End,
+}
+
+/// Changing the case of a string makes it at most this many times longer.
+const MAX_CASE_EXPANSION: usize = 3;
+
+/// Iris patch: throws if `string` in upper (or lower) case would be too long,
+/// without building it.
+fn check_case_mapped_length<const UPPER: bool>(string: &JsString) -> JsResult<()> {
+    if string.len() <= MAX_STRING_LENGTH / MAX_CASE_EXPANSION {
+        return Ok(());
+    }
+    let length = string
+        .code_points()
+        .map(|code_point| match code_point {
+            CodePoint::Unicode(c) if UPPER => c.to_uppercase().map(char::len_utf16).sum(),
+            CodePoint::Unicode(c) => c.to_lowercase().map(char::len_utf16).sum(),
+            CodePoint::UnpairedSurrogate(_) => 1usize,
+        })
+        .sum();
+    check_string_length(length)
+}
+
+/// Normalizing a string makes it at most this many times longer (U+FDFA).
+const MAX_NORMALIZATION_EXPANSION: usize = 18;
+
+/// How much of a string [`check_normalized_length`] normalizes at a time.
+const NORMALIZATION_PIECE: usize = 1 << 20;
+
+/// Iris patch: throws if `units`, normalized, would be too long, without ever
+/// having all of the result in memory. `normalized_length` gives the length of
+/// a normalized piece. Characters at the border of two pieces are not composed
+/// together, so a string just below the limit may be refused.
+fn check_normalized_length(
+    units: &[u16],
+    normalized_length: impl Fn(&[u16]) -> usize,
+) -> JsResult<()> {
+    if units.len() <= MAX_STRING_LENGTH / MAX_NORMALIZATION_EXPANSION {
+        return Ok(());
+    }
+    let mut rest = units;
+    let mut length = 0;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(NORMALIZATION_PIECE);
+        let splits_a_pair = end < rest.len() && matches!(rest[end - 1], 0xD800..=0xDBFF);
+        if splits_a_pair {
+            end -= 1;
+        }
+        let (piece, others) = rest.split_at(end);
+        length += normalized_length(piece);
+        check_string_length(length)?;
+        rest = others;
+    }
+    Ok(())
 }
 
 /// JavaScript `String` implementation.
@@ -225,13 +278,6 @@ impl BuiltInConstructor for String {
 }
 
 impl String {
-    /// JavaScript strings must be between `0` and less than positive `Infinity` and cannot be a negative number.
-    /// The range of allowed values can be described like this: `[0, +∞)`.
-    ///
-    /// The resulting string can also not be larger than the maximum string size,
-    /// which can differ in JavaScript engines. In Boa it is `2^32 - 1`
-    pub(crate) const MAX_STRING_LENGTH: usize = u32::MAX as usize;
-
     /// Abstract function `StringCreate( value, prototype )`.
     ///
     /// Call this function if you want to create a `String` exotic object.
@@ -385,7 +431,7 @@ impl String {
         }
 
         // 6. Let stringElements be a new empty List.
-        let mut string_elements = vec![];
+        let mut string_elements = StringAccumulator::new();
 
         // 7. Let nextIndex be 0.
         let mut next_index = 0;
@@ -398,13 +444,13 @@ impl String {
             let next_seg = raw.get(next_key, context)?.to_string(context)?;
 
             // c. Append the code unit elements of nextSeg to the end of stringElements.
-            string_elements.extend(next_seg.iter());
+            string_elements.push_str(next_seg.as_str())?;
 
             // d. If nextIndex + 1 = literalSegments, then
             if next_index + 1 == literal_segments {
                 // i. Return the String value whose code units are the elements in the List stringElements.
                 //    If stringElements has no elements, the empty String is returned.
-                return Ok(js_string!(&string_elements[..]).into());
+                return Ok(string_elements.into_string().into());
             }
 
             // e. If nextIndex < numberOfSubstitutions, let next be substitutions[nextIndex].
@@ -420,7 +466,7 @@ impl String {
             let next_sub = next.to_string(context)?;
 
             // h. Append the code unit elements of nextSub to the end of stringElements.
-            string_elements.extend(next_sub.iter());
+            string_elements.push_str(next_sub.as_str())?;
 
             // i. Set nextIndex to nextIndex + 1.
             next_index += 1;
@@ -653,18 +699,20 @@ impl String {
         let this = this.require_object_coercible()?;
 
         // 2. Let S be ? ToString(O).
-        let mut string = this.to_string(context)?;
+        let mut strings = Vec::with_capacity(args.len() + 1);
+        strings.push(this.to_string(context)?);
 
         // 3. Let R be S.
         // 4. For each element next of args, do
         for arg in args {
             // a. Let nextString be ? ToString(next).
             // b. Set R to the string-concatenation of R and nextString.
-            string = js_string!(&string, &arg.to_string(context)?);
+            strings.push(arg.to_string(context)?);
         }
 
         // 5. Return R.
-        Ok(JsValue::new(string))
+        let strings: Vec<_> = strings.iter().map(JsString::as_str).collect();
+        Ok(concat_strings(&strings)?.into())
     }
 
     /// `String.prototype.repeat( count )`
@@ -712,36 +760,22 @@ impl String {
             IntegerOrInfinity::Integer(i) => i,
         };
 
-        let len = string.len();
-
         if n == 0 || string.is_empty() {
             return Ok(js_string!().into());
         }
 
-        if u64::try_from(n)
-            .ok()
-            .and_then(|n| n.checked_mul(len as u64))
-            .is_none_or(|total_len| total_len > (Self::MAX_STRING_LENGTH as u64))
-        {
-            return Err(JsNativeError::range()
-                .with_message(
-                    "repeat count must be a positive finite number \
-                        that doesn't overflow the maximum string length (2^32 - 1)",
-                )
-                .into());
-        }
-
-        let n = n as usize;
+        let n = usize::try_from(n).unwrap_or(usize::MAX);
+        check_string_length(string.len().saturating_mul(n))?;
 
         // Charge each repetition against the VM loop-iteration limit.
-        let mut result = Vec::with_capacity(n);
         for _ in 0..n {
             crate::vm::opcode::IncrementLoopIteration::operation((), context)?;
-            result.push(string.as_str());
         }
 
         // 6. Return the String value that is made from n copies of S appended together.
-        Ok(JsString::concat_array(&result).into())
+        let mut result = StringAccumulator::new();
+        result.push_repeated(string.as_str(), n)?;
+        Ok(result.into_string().into())
     }
 
     /// `String.prototype.slice( beginIndex [, endIndex] )`
@@ -1098,11 +1132,11 @@ impl String {
         };
 
         // 13. Return the string-concatenation of preserved, replacement, and the substring of string from position + searchLength.
-        Ok(js_string!(
-            &preserved,
-            &replacement,
-            &string.get_expect(position + search_length..)
-        )
+        Ok(concat_strings(&[
+            preserved.as_str(),
+            replacement.as_str(),
+            string.get_expect(position + search_length..).as_str(),
+        ])?
         .into())
     }
 
@@ -1204,7 +1238,7 @@ impl String {
         let mut end_of_last_match = 0;
 
         // 13. Let result be the empty String.
-        let mut result = Vec::with_capacity(string.len());
+        let mut result = StringAccumulator::new();
 
         // 14. For each element p of matchPositions, do
         for p in match_positions {
@@ -1239,13 +1273,12 @@ impl String {
                     &JsValue::undefined(),
                     replace_str,
                     context,
-                )
-                .js_expect("GetSubstitution should never fail here.")?,
+                )?,
             };
 
             // d. Set result to the string-concatenation of result, preserved, and replacement.
-            result.extend(preserved.iter());
-            result.extend(replacement.iter());
+            result.push_str(preserved.as_str())?;
+            result.push_str(replacement.as_str())?;
 
             // e. Set endOfLastMatch to p + searchLength.
             end_of_last_match = p + search_length;
@@ -1254,11 +1287,11 @@ impl String {
         // 15. If endOfLastMatch < the length of string, then
         if end_of_last_match < string.len() {
             // a. Set result to the string-concatenation of result and the substring of string from endOfLastMatch.
-            result.extend(string.get_expect(end_of_last_match..).iter());
+            result.push_str(string.get_expect(end_of_last_match..).as_str())?;
         }
 
         // 16. Return result.
-        Ok(js_string!(&result[..]).into())
+        Ok(result.into_string().into())
     }
 
     /// `String.prototype.indexOf( searchValue[, fromIndex] )`
@@ -1556,46 +1589,27 @@ impl String {
         // 8. Let fillLen be intMaxLength - stringLength.
         let fill_len = int_max_length - string_length;
 
-        // Check if the resulting string would exceed the maximum string length
-        if int_max_length > (Self::MAX_STRING_LENGTH as u64) {
-            return Err(JsNativeError::range()
-                .with_message(format!(
-                    "cannot create a string longer than the maximum allowed length ({})",
-                    Self::MAX_STRING_LENGTH
-                ))
-                .into());
-        }
-
-        let filler_len = filler.len() as u64;
+        let fill_len = usize::try_from(fill_len).unwrap_or(usize::MAX);
+        check_string_length(string.len().saturating_add(fill_len))?;
 
         // 9. Let truncatedStringFiller be the String value consisting of repeated
         // concatenations of filler truncated to length fillLen.
-        let repetitions = {
-            let q = fill_len / filler_len;
-            let r = fill_len % filler_len;
-            if r == 0 { q } else { q + 1 }
+        let push_filler = |padded: &mut StringAccumulator| {
+            padded.push_repeated(filler.as_str(), fill_len / filler.len())?;
+            padded.push_str(filler.get_expect(..fill_len % filler.len()).as_str())
         };
 
-        let mut truncated_string_filler = Vec::with_capacity(fill_len as usize);
-        let filler_slice = filler.to_vec();
-        for _ in 0..repetitions {
-            let remaining = fill_len as usize - truncated_string_filler.len();
-            if remaining >= filler_slice.len() {
-                truncated_string_filler.extend_from_slice(&filler_slice);
-            } else {
-                truncated_string_filler.extend_from_slice(&filler_slice[..remaining]);
-                break;
-            }
-        }
-        let truncated_string_filler = JsString::from(&truncated_string_filler[..]);
-
+        let mut padded = StringAccumulator::new();
         // 10. If placement is start, return the string-concatenation of truncatedStringFiller and S.
         if placement == Placement::Start {
-            Ok(js_string!(&truncated_string_filler, &string).into())
+            push_filler(&mut padded)?;
+            padded.push_str(string.as_str())?;
         } else {
             // 11. Else, return the string-concatenation of S and truncatedStringFiller.
-            Ok(js_string!(&string, &truncated_string_filler).into())
+            padded.push_str(string.as_str())?;
+            push_filler(&mut padded)?;
         }
+        Ok(padded.into_string().into())
     }
 
     /// `String.prototype.padEnd( targetLength[, padString] )`
@@ -1743,6 +1757,8 @@ impl String {
         // 2. Let S be ? ToString(O).
         let string = this.to_string(context)?;
 
+        check_case_mapped_length::<UPPER>(&string)?;
+
         // 3. Let sText be ! StringToCodePoints(S).
         // 4. Let upperText be the result of toUppercase(sText), according to
         // the Unicode Default Case Conversion algorithm.
@@ -1782,6 +1798,7 @@ impl String {
 
             // 2. Let S be ? ToString(O).
             let string = this.to_string(context)?;
+            check_case_mapped_length::<UPPER>(&string)?;
 
             // 3. Return ? TransformCase(S, locales, lower).
 
@@ -2156,6 +2173,19 @@ impl String {
             Nfkd,
         }
 
+        fn normalize_units<'a>(
+            normalizers: &StringNormalizers,
+            normalization: Normalization,
+            units: &'a [u16],
+        ) -> Cow<'a, [u16]> {
+            match normalization {
+                Normalization::Nfc => normalizers.nfc.as_borrowed().normalize_utf16(units),
+                Normalization::Nfd => normalizers.nfd.as_borrowed().normalize_utf16(units),
+                Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize_utf16(units),
+                Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize_utf16(units),
+            }
+        }
+
         // 1. Let O be ? RequireObjectCoercible(this value).
         let this = this.require_object_coercible()?;
 
@@ -2206,12 +2236,10 @@ impl String {
 
         let s = s.iter().collect::<Vec<_>>();
 
-        let result = match normalization {
-            Normalization::Nfc => normalizers.nfc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfd => normalizers.nfd.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize_utf16(&s),
-        };
+        check_normalized_length(&s, |piece| {
+            normalize_units(normalizers, normalization, piece).len()
+        })?;
+        let result = normalize_units(normalizers, normalization, &s);
 
         // 7. Return ns.
         Ok(js_string!(&result[..]).into())
@@ -2360,7 +2388,7 @@ impl String {
         let s = str.to_string(context)?;
 
         // 3. Let p1 be the string-concatenation of "<" and tag.
-        let mut p1 = js_string!(js_str!("<"), tag);
+        let mut p1 = concat_strings(&[js_str!("<"), tag])?;
 
         // 4. If attribute is not the empty String, then
         if let Some((attribute, value)) = attribute_and_value {
@@ -2370,13 +2398,13 @@ impl String {
             // b. Let escapedV be the String value that is the same as V except that each occurrence
             //    of the code unit 0x0022 (QUOTATION MARK) in V has been replaced with the six
             //    code unit sequence "&quot;".
-            let mut escaped_v = Vec::with_capacity(v.len());
+            let mut escaped_v = StringAccumulator::new();
             for c in &v {
                 if c == 0x0022 {
-                    escaped_v.extend(utf16!("&quot;"));
+                    escaped_v.push_str(js_str!("&quot;"))?;
                     continue;
                 }
-                escaped_v.push(c);
+                escaped_v.push_unit(c)?;
             }
 
             // c. Set p1 to the string-concatenation of:
@@ -2387,20 +2415,27 @@ impl String {
             //    the code unit 0x0022 (QUOTATION MARK)
             //    escapedV
             //    the code unit 0x0022 (QUOTATION MARK)
-            p1 = js_string!(
-                &p1,
+            p1 = concat_strings(&[
+                p1.as_str(),
                 js_str!(" "),
                 attribute,
                 js_str!("=\""),
-                &JsString::from(&escaped_v[..]),
-                js_str!("\"")
-            );
+                escaped_v.into_string().as_str(),
+                js_str!("\""),
+            ])?;
         }
 
         // 5. Let p2 be the string-concatenation of p1 and ">".
         // 6. Let p3 be the string-concatenation of p2 and S.
         // 7. Let p4 be the string-concatenation of p3, "</", tag, and ">".
-        let p4 = js_string!(&p1, js_str!(">"), &s, js_str!("</"), tag, js_str!(">"));
+        let p4 = concat_strings(&[
+            p1.as_str(),
+            js_str!(">"),
+            s.as_str(),
+            js_str!("</"),
+            tag,
+            js_str!(">"),
+        ])?;
 
         // 8. Return p4.
         Ok(p4.into())
@@ -2649,6 +2684,11 @@ pub(crate) fn get_substitution(
     replacement: &JsString,
     context: &mut Context,
 ) -> JsResult<JsString> {
+    // Iris patch: most replacements have nothing to substitute, and some are huge.
+    if !replacement.contains(b'$') {
+        return Ok(replacement.clone());
+    }
+
     let mut buf = [0; 2];
     // 1. Assert: Type(matched) is String.
 
@@ -2671,7 +2711,7 @@ pub(crate) fn get_substitution(
     //     from replacement to result while performing replacements as specified in Table 58.
     //     These $ replacements are done left-to-right, and, once such a replacement is performed,
     //     the new replacement text is not subject to further replacements.
-    let mut result = vec![];
+    let mut result = StringAccumulator::new();
     let mut chars = replacement.code_points().peekable();
 
     while let Some(first) = chars.next() {
@@ -2686,24 +2726,24 @@ pub(crate) fn get_substitution(
                 // $$
                 Some(CodePoint::Unicode('$')) => {
                     // $
-                    result.push('$' as u16);
+                    result.push_char('$')?;
                 }
                 // $&
                 Some(CodePoint::Unicode('&')) => {
                     // matched
-                    result.extend(matched.iter());
+                    result.push_str(matched.as_str())?;
                 }
                 // $`
                 Some(CodePoint::Unicode('`')) => {
                     // The replacement is the substring of str from 0 to position.
-                    result.extend(str.get_expect(..position).iter());
+                    result.push_str(str.get_expect(..position).as_str())?;
                 }
                 // $'
                 Some(CodePoint::Unicode('\'')) => {
                     // If tailPos ≥ stringLength, the replacement is the empty String.
                     // Otherwise the replacement is the substring of str from tailPos.
                     if tail_pos < str_length {
-                        result.extend(str.get_expect(tail_pos..).iter());
+                        result.push_str(str.get_expect(tail_pos..).as_str())?;
                     }
                 }
                 // $nn
@@ -2751,13 +2791,14 @@ pub(crate) fn get_substitution(
                         if let Some(capture) = captures.get(index - 1)
                             && let Some(s) = capture.as_string()
                         {
-                            result.extend(s.iter());
+                            result.push_str(s.as_str())?;
                         }
 
                     // viii. Else,
                     } else {
                         // 1. Let refReplacement be ref.
-                        result.extend_from_slice(&['$' as u16, second as u16]);
+                        result.push_char('$')?;
+                        result.push_char(second)?;
                     }
                 }
                 // $<
@@ -2765,7 +2806,7 @@ pub(crate) fn get_substitution(
                     // 1. If namedCaptures is undefined, the replacement text is the String "$<".
                     // 2. Else,
                     if named_captures.is_undefined() {
-                        result.extend_from_slice(utf16!("$<"));
+                        result.push_str(js_str!("$<"))?;
                     } else {
                         // a. Assert: Type(namedCaptures) is Object.
                         let named_captures = named_captures
@@ -2789,8 +2830,8 @@ pub(crate) fn get_substitution(
                         // c. If none is found, the replacement text is the String "$<".
                         #[allow(clippy::if_not_else)]
                         if !found {
-                            result.extend_from_slice(utf16!("$<"));
-                            result.extend_from_slice(&group_name);
+                            result.push_str(js_str!("$<"))?;
+                            result.push_utf16(&group_name)?;
                         // d. Else,
                         } else {
                             // i. Let groupName be the enclosed substring.
@@ -2801,24 +2842,24 @@ pub(crate) fn get_substitution(
                             // iii. If capture is undefined, replace the text through > with the empty String.
                             // iv. Otherwise, replace the text through > with ? ToString(capture).
                             if !capture.is_undefined() {
-                                result.extend(capture.to_string(context)?.iter());
+                                result.push_str(capture.to_string(context)?.as_str())?;
                             }
                         }
                     }
                 }
                 // $?, ? is none of the above
                 _ => {
-                    result.push('$' as u16);
+                    result.push_char('$')?;
                     if let Some(second) = second {
-                        result.extend_from_slice(second.encode_utf16(&mut buf));
+                        result.push_utf16(second.encode_utf16(&mut buf))?;
                     }
                 }
             }
         } else {
-            result.extend_from_slice(first.encode_utf16(&mut buf));
+            result.push_utf16(first.encode_utf16(&mut buf))?;
         }
     }
 
     // 11. Return result.
-    Ok(js_string!(&result[..]))
+    Ok(result.into_string())
 }
