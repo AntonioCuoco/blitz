@@ -90,6 +90,20 @@ where
                 ControlFlow::Continue(())
             }
         }
+
+        /// Iris patch: the initializer of a class field is a function of its
+        /// own, so only the search for a direct `eval` enters it.
+        fn visit_field_initializer_for_eval(
+            &mut self,
+            initializer: Option<&Expression>,
+        ) -> ControlFlow<()> {
+            match initializer {
+                Some(initializer) if self.0 == ContainsSymbol::DirectEval => {
+                    self.visit_expression(initializer)
+                }
+                _ => ControlFlow::Continue(()),
+            }
+        }
     }
 
     impl<'ast> Visitor<'ast> for ContainsVisitor {
@@ -222,9 +236,9 @@ where
         fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
             match node {
                 ClassElement::MethodDefinition(m) => {
-                    if self.0 == ContainsSymbol::DirectEval {
-                        return ControlFlow::Continue(());
-                    }
+                    // Iris patch: a method is a function like the others, and
+                    // an `eval` in it reads the names of the scopes around it.
+                    self.visit_contains_eval(m.contains_direct_eval)?;
 
                     if let ClassElementName::PropertyName(name) = m.name() {
                         name.visit_with(self)
@@ -233,8 +247,23 @@ where
                     }
                 }
                 ClassElement::FieldDefinition(field)
-                | ClassElement::StaticFieldDefinition(field) => field.name.visit_with(self),
-                _ => ControlFlow::Continue(()),
+                | ClassElement::StaticFieldDefinition(field) => {
+                    field.name.visit_with(self)?;
+                    self.visit_field_initializer_for_eval(field.initializer.as_ref())
+                }
+                // Iris patch: an `eval` in the initializer of a field or in a
+                // static block reads the names of the scopes around the class.
+                ClassElement::PrivateFieldDefinition(field)
+                | ClassElement::PrivateStaticFieldDefinition(field) => {
+                    self.visit_field_initializer_for_eval(field.initializer.as_ref())
+                }
+                ClassElement::StaticBlock(block) => {
+                    if self.0 == ContainsSymbol::DirectEval {
+                        block.statements().visit_with(self)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
             }
         }
 
@@ -243,9 +272,8 @@ where
             node: &'ast PropertyDefinition,
         ) -> ControlFlow<Self::BreakTy> {
             if let PropertyDefinition::MethodDefinition(m) = node {
-                if self.0 == ContainsSymbol::DirectEval {
-                    return ControlFlow::Continue(());
-                }
+                // Iris patch: see `visit_class_element`.
+                self.visit_contains_eval(m.contains_direct_eval)?;
 
                 if self.0 == ContainsSymbol::MethodDefinition {
                     return ControlFlow::Break(());

@@ -251,7 +251,15 @@ impl Eval {
                 )
             };
 
-        let lexical_scope = lexical_scope.unwrap_or(context.realm().scope().clone());
+        let mut lexical_scope = lexical_scope.unwrap_or(context.realm().scope().clone());
+
+        // Iris patch: the bindings that a sloppy `eval` adds belong to the
+        // running call only, while the scope belongs to every call of the function.
+        if !strict && let Some(function_environment) = var_environment.kind().as_function() {
+            variable_scope = function_environment.scope_of_call().clone();
+            lexical_scope = lexical_scope.seen_from_call(&variable_scope);
+        }
+
         let lexical_scope = Scope::new(lexical_scope, strict);
 
         let mut annex_b_function_names = Vec::new();

@@ -338,7 +338,8 @@ wgpu_context = { workspace = true }
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
 
-# Boa con le correzioni di Iris: `this` nelle frecce annidate (vendor/boa_ast/PATCH.md)
+# Boa con le correzioni di Iris: `this` nelle frecce annidate e i nomi visti da
+# `eval` (vendor/boa_ast/PATCH.md)
 # e in vendor/boa_engine/PATCH.md: `sort` con un confronto incoerente, le date nei
 # formati dei browser, un tetto alla stampa dei valori, il segnale che ferma uno script
 # e la lunghezza massima delle stringhe.

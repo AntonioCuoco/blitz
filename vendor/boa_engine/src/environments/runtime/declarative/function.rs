@@ -1,6 +1,6 @@
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::OrdinaryFunction};
 
@@ -16,6 +16,12 @@ pub(crate) struct FunctionEnvironment {
     // Safety: Nothing in `Scope` needs tracing.
     #[unsafe_ignore_trace]
     scope: Scope,
+
+    /// Iris patch: the scope of this call alone, made when a sloppy direct
+    /// `eval` may add bindings to it.
+    // Safety: Nothing in `Scope` needs tracing.
+    #[unsafe_ignore_trace]
+    scope_of_call: OnceCell<Scope>,
 }
 
 impl FunctionEnvironment {
@@ -27,6 +33,7 @@ impl FunctionEnvironment {
             deleted_bindings: RefCell::new(vec![false; bindings_count as usize]),
             slots: Box::new(slots),
             scope,
+            scope_of_call: OnceCell::new(),
         }
     }
 
@@ -36,8 +43,15 @@ impl FunctionEnvironment {
     }
 
     /// Gets the compile time environment of this function environment.
-    pub(crate) const fn compile(&self) -> &Scope {
-        &self.scope
+    pub(crate) fn compile(&self) -> &Scope {
+        self.scope_of_call.get().unwrap_or(&self.scope)
+    }
+
+    /// Iris patch: the compile time environment to which an `eval` run by this
+    /// call can add bindings, without the other calls seeing them.
+    pub(crate) fn scope_of_call(&self) -> &Scope {
+        self.scope_of_call
+            .get_or_init(|| self.scope.copy_for_one_call())
     }
 
     /// Gets the binding value from the environment by it's index.
@@ -61,7 +75,7 @@ impl FunctionEnvironment {
     }
 
     pub(crate) fn extend_from_compile(&self) {
-        let compile_bindings_len = self.scope.num_bindings() as usize;
+        let compile_bindings_len = self.compile().num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
         let bindings_len = bindings.len();
 

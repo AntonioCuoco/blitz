@@ -142,6 +142,69 @@ impl Scope {
         }
     }
 
+    /// Iris patch: a copy of this scope whose bindings change on their own.
+    ///
+    /// All the calls of a function share its scope. A sloppy direct `eval`
+    /// adds its `var`s to the scope of the function that runs it: without a
+    /// copy for that call, the other calls would find bindings they do not have.
+    ///
+    /// The copy stands for the same scope, so it keeps its index, its unique
+    /// ID and its outer scope.
+    #[must_use]
+    pub fn copy_for_one_call(&self) -> Self {
+        self.copy_with_outer(self.inner.outer.clone())
+    }
+
+    /// Iris patch: this scope, seen from a call that has its own copy of one
+    /// of the scopes around it (see [`Scope::copy_for_one_call`]).
+    ///
+    /// The scopes between this one and `call_scope` are copied, because each
+    /// of them points to the next. If `call_scope` is not a copy of this scope
+    /// or of one around it, this scope is returned as it is.
+    #[must_use]
+    pub fn seen_from_call(&self, call_scope: &Self) -> Self {
+        let mut inner_scopes = Vec::new();
+        let mut current = self;
+        while !current.is_same_scope(call_scope) {
+            inner_scopes.push(current);
+            let Some(outer) = current.outer() else {
+                return self.clone();
+            };
+            current = outer;
+        }
+
+        if Rc::ptr_eq(&current.inner, &call_scope.inner) {
+            return self.clone();
+        }
+
+        inner_scopes
+            .into_iter()
+            .rev()
+            .fold(call_scope.clone(), |outer, scope| {
+                scope.copy_with_outer(Some(outer))
+            })
+    }
+
+    /// Checks if the two are the same scope of the code, or copies of it.
+    fn is_same_scope(&self, other: &Self) -> bool {
+        self.inner.unique_id == other.inner.unique_id
+            && Rc::ptr_eq(&self.inner.context, &other.inner.context)
+    }
+
+    fn copy_with_outer(&self, outer: Option<Self>) -> Self {
+        Self {
+            inner: Rc::new(Inner {
+                unique_id: self.inner.unique_id,
+                outer,
+                index: self.inner.index.clone(),
+                bindings: self.inner.bindings.clone(),
+                function: self.inner.function,
+                this_escaped: self.inner.this_escaped.clone(),
+                context: self.inner.context.clone(),
+            }),
+        }
+    }
+
     /// Checks if the scope has only local bindings.
     #[must_use]
     pub fn all_bindings_local(&self) -> bool {
