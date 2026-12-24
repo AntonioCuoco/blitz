@@ -246,9 +246,12 @@ fn is_connected(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
 
 fn owner_document(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let node_id = this_node_id(this)?;
     let root_id = ctx.doc.borrow().root_node().id;
-    Ok(node_or_null(&ctx, Some(root_id), context))
+    // A document has no owner: code that climbs from a node to its document
+    // (the events of old jQuery versions) stops at this `null`.
+    let owner_id = (node_id != root_id).then_some(root_id);
+    Ok(node_or_null(&ctx, owner_id, context))
 }
 
 // === Text content ===

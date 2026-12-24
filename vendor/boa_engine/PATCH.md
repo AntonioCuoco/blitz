@@ -238,3 +238,53 @@ stack. Sugli altri sistemi si assumono 2 MB, lo stack dei thread di Rust. Tre
 test di Boa si aspettavano l'errore che non si prende: ora si aspettano il
 `RangeError`. Test in `src/native_stack.rs` e in
 `packages/blitz-vibey-script/tests/recursion.rs`.
+
+## I rifiuti si raccolgono in base alla memoria vera
+
+In `src/heap_pressure.rs` (nuovo), `object/jsobject.rs` (dove nasce ogni
+oggetto) e, in `builtins/`, `array` e `array_buffer`.
+
+**Il problema.** `boa_gc` decide quando raccogliere contando solo la misura dei
+suoi oggetti. Quello che tengono fuori (gli elementi di un array, i byte di un
+`ArrayBuffer`, le stringhe lunghe, le tabelle delle `Map`) non lo vede. Uno
+script che usa e butta via array da 8 MB accumulava gigabyte di rifiuti dietro
+pochi byte di oggetti, finché il sistema rifiutava la memoria e il processo si
+chiudeva. Prima non si notava perché `fill` era così lento da non arrivarci.
+
+**La correzione:**
+
+- chi usa Boa può dire quanta memoria usa il processo
+  (`set_memory_in_use_source`): in Iris la conta l'allocatore. Senza questa
+  funzione Boa si comporta come prima;
+- quando nasce un oggetto, se la memoria è cresciuta di 64 MB, o della metà di
+  quella rimasta dopo l'ultima raccolta se è di più, si raccoglie. La crescita
+  in proporzione tiene il costo di tutte le raccolte in linea con la memoria
+  finale;
+- se la memoria scende di molto da sola, la prossima raccolta si avvicina;
+- un `ArrayBuffer` o un array grande che non trova posto fa raccogliere i
+  rifiuti e riprova una volta, prima del `RangeError`.
+
+Il controllo sta dove `Gc::new` può già raccogliere da sé: non aggiunge punti in
+cui un riferimento può sparire. Test in `src/heap_pressure.rs`, in
+`packages/blitz-vibey-script/tests/heap_pressure.rs` e, con la memoria vera, in
+Iris.
+
+## `fill` scrive tutti gli elementi insieme
+
+In `src/object/property_map.rs` (`fill_dense`), `builtins/array/mod.rs`
+(`fill_at_once`) e `builtins/typed_array/`.
+
+**Il problema.** `Array.prototype.fill` chiamava `[[Set]]` per ogni elemento
+(280 ns l'uno), e quello dei typed array convertiva il valore ogni volta (85
+ns). Riempire un milione di elementi costava un quarto di secondo.
+
+**La correzione.** Se nessuno può accorgersene (è un array, senza buchi prima
+della fine, e i suoi prototipi non hanno elementi), gli elementi si scrivono in
+un colpo solo: circa 1 ms per milione. In ogni altro caso resta la strada di
+prima. Un typed array scrive il primo elemento e poi ne copia i byte, tranne
+quando la memoria è condivisa con altri fili.
+
+Scritti insieme, gli elementi chiedono anche la memoria in un colpo solo: oltre
+2^27 (il massimo di V8 per elementi in fila), o se la memoria non basta, lo
+script riceve `RangeError: Invalid array length` invece di chiudere il processo.
+Test in `packages/blitz-vibey-script/tests/array_fill.rs`.

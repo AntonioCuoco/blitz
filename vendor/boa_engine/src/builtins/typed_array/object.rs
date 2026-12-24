@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use crate::{
     Context, JsExpect, JsNativeError, JsResult, JsString, JsValue,
-    builtins::array_buffer::{BufferObject, BufferRef},
+    builtins::array_buffer::{BufferObject, BufferRef, utils::SliceRefMut},
     object::{
         JsData, JsObject,
         internal_methods::{
@@ -120,6 +120,44 @@ impl TypedArray {
     #[must_use]
     pub const fn kind(&self) -> TypedArrayKind {
         self.kind
+    }
+
+    /// Iris patch: copies the element at `first` over the ones after it, up to
+    /// `end` (excluded).
+    ///
+    /// Returns `false`, and writes nothing, if the elements are not all in the
+    /// buffer, or if other threads may use the buffer meanwhile.
+    pub(crate) fn repeat_element(&self, first: u64, end: u64) -> bool {
+        /// Copies from the processor's cache are faster than from memory.
+        const LARGEST_COPY_BYTES: usize = 1 << 16;
+
+        let element_size = self.kind().element_size();
+        let byte_index = |index: u64| {
+            index
+                .checked_mul(element_size)?
+                .checked_add(self.byte_offset())
+                .and_then(|byte| usize::try_from(byte).ok())
+        };
+        let (Some(first_byte), Some(end_byte)) = (byte_index(first), byte_index(end)) else {
+            return false;
+        };
+
+        let mut buffer = self.viewed_array_buffer().as_buffer_mut();
+        let Some(SliceRefMut::Slice(bytes)) = buffer.bytes(Ordering::Relaxed) else {
+            return false;
+        };
+        let Some(bytes) = bytes.get_mut(first_byte..end_byte) else {
+            return false;
+        };
+
+        // Each round doubles the bytes already written, up to the largest copy.
+        let mut written = element_size as usize;
+        while written < bytes.len() {
+            let copied = written.min(LARGEST_COPY_BYTES).min(bytes.len() - written);
+            bytes.copy_within(..copied, written);
+            written += copied;
+        }
+        true
     }
 
     /// Get a reference to the `TypedArray` object's viewed array buffer.

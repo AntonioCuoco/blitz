@@ -86,6 +86,22 @@ fn dom_tree_manipulation() {
     assert_eq!(text_of_selector(&doc, "#list"), "bc");
 }
 
+/// Old jQuery versions climb from a node like this for each event they
+/// trigger, and went on forever (amazon.it).
+#[test]
+fn a_document_has_no_owner_document() {
+    let mut doc = doc_from_html("<html><body><p id=p></p></body></html>");
+    let mut value = |code: &str| doc.eval_value(code).unwrap().to_string();
+    assert_eq!(value("document.ownerDocument === null"), "true");
+    assert_eq!(value("p.ownerDocument === document"), "true");
+    assert_eq!(value("document.createElement('p').ownerDocument === document"), "true");
+    assert_eq!(value("document.createTextNode('x').ownerDocument === document"), "true");
+    assert_eq!(
+        value("(() => { let steps = 0; for (let node = p; node && steps < 50; node = node.parentNode || node.ownerDocument) steps++; return steps })()"),
+        "4"
+    );
+}
+
 #[test]
 fn attributes_and_properties() {
     let doc = doc_from_html(

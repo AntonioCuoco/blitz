@@ -766,6 +766,18 @@ impl BuiltinTypedArray {
         // 18. Let k be startIndex.
         // 19. Repeat, while k < endIndex,
 
+        // Iris patch: after the first element, the others are copies of its bytes.
+        let first_index = start_index;
+        if first_index < end_index {
+            ta.clone()
+                .upcast()
+                .set(first_index, value.clone(), true, context)
+                .js_expect("Set cannot fail here")?;
+            if ta.borrow().data().repeat_element(first_index, end_index) {
+                return Ok(this.clone());
+            }
+        }
+
         let ta = ta.upcast();
         for k in start_index..end_index {
             // a. Let Pk be ! ToString(𝔽(k)).

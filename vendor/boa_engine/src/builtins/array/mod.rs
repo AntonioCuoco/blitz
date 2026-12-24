@@ -17,6 +17,7 @@ use crate::{
     builtins::{BuiltInObject, Number, iterable::if_abrupt_close_iterator},
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
+    heap_pressure::collect_and_retry,
     js_string,
     object::{
         CONSTRUCTOR, IndexedProperties, JsData, JsObject,
@@ -2002,6 +2003,11 @@ impl Array {
 
         let value = args.get_or_undefined(0);
 
+        // Iris patch: the usual arrays are written all at once.
+        if Self::fill_at_once(&o, k, final_, value, context)? {
+            return Ok(o.into());
+        }
+
         // 11. Repeat, while k < final,
         while k < final_ {
             // a. Let Pk be ! ToString(𝔽(k)).
@@ -2013,6 +2019,60 @@ impl Array {
         }
         // 12. Return O.
         Ok(o.into())
+    }
+
+    /// Iris patch: writes `value` from `start` to `end` (excluded) without
+    /// calling `[[Set]]` for each element, if nobody can tell the difference.
+    ///
+    /// Returns `false`, having written nothing, if somebody could: `object` is
+    /// not an array, has holes before `end` other than the ones at its end, or
+    /// its prototypes have elements of their own.
+    fn fill_at_once(
+        object: &JsObject,
+        start: u64,
+        end: u64,
+        value: &JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        // The conversion of the arguments may have shortened the array.
+        if start >= end || !object.is_array() || end > object.length_of_array_like(context)? {
+            return Ok(false);
+        }
+        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+            return Ok(false);
+        };
+        let Some(dense_len) = object.borrow().properties().dense_len() else {
+            return Ok(false);
+        };
+        if start > dense_len {
+            return Ok(false);
+        }
+        if end > dense_len {
+            if !object.extensible() || !Self::missing_elements_are_only_missing(object, context) {
+                return Ok(false);
+            }
+            check_room_for_elements(end)?;
+        }
+        Ok(object
+            .borrow_mut()
+            .properties_mut()
+            .fill_dense(start, end, value))
+    }
+
+    /// Iris patch: whether an element that `array` does not have cannot come
+    /// from its prototypes, neither as a value nor as a setter.
+    fn missing_elements_are_only_missing(array: &JsObject, context: &Context) -> bool {
+        let constructors = context.intrinsics().constructors();
+        let has_no_elements =
+            |object: &JsObject| object.borrow().properties().dense_len() == Some(0);
+
+        let array_prototype = constructors.array().prototype();
+        let object_prototype = constructors.object().prototype();
+        array.prototype().as_ref() == Some(&array_prototype)
+            && array_prototype.prototype().as_ref() == Some(&object_prototype)
+            && object_prototype.prototype().is_none()
+            && has_no_elements(&array_prototype)
+            && has_no_elements(&object_prototype)
     }
 
     /// `Array.prototype.includes( valueToFind [, fromIndex] )`
@@ -3549,6 +3609,31 @@ fn array_exotic_define_own_property(
         // 4. Return OrdinaryDefineOwnProperty(A, P, Desc).
         _ => ordinary_define_own_property(obj, key, desc, context),
     }
+}
+
+/// Iris patch: the most elements V8 stores one after the other.
+const MAX_STORED_ELEMENTS: usize = 1 << 27;
+
+/// Iris patch: throws the `RangeError` of V8 if `count` elements are too many,
+/// or if there is no memory for them.
+///
+/// The storage of the elements ends the process when it cannot grow, and a
+/// script can ask for billions of elements with one call.
+fn check_room_for_elements(count: usize) -> JsResult<()> {
+    /// Below this, asking twice costs more than it is worth.
+    const SMALL_ELEMENTS: usize = 1 << 16;
+
+    if count <= SMALL_ELEMENTS {
+        return Ok(());
+    }
+    let has_room = count <= MAX_STORED_ELEMENTS
+        && collect_and_retry(|| Vec::<JsValue>::new().try_reserve_exact(count)).is_ok();
+    if !has_room {
+        return Err(JsNativeError::range()
+            .with_message("Invalid array length")
+            .into());
+    }
+    Ok(())
 }
 
 /// Abstract operation `ArraySetLength ( A, Desc )`

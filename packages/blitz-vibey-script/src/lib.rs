@@ -54,6 +54,10 @@ mod wrapped_trees;
 pub use compat::{CompatEntry, CompatStatus, CompatUse, REGISTRY as COMPAT_REGISTRY};
 pub use document::ScriptDocument;
 pub use memory::MemoryCounts;
+/// How the JavaScript heap knows the memory the process has in use: without it,
+/// a script which drops big arrays or buffers can exhaust the memory with
+/// garbage. To be called once, with a function which is very cheap.
+pub use boa_engine::heap_pressure::set_memory_in_use_source;
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
 pub use inserted_scripts::ScriptReply;
 pub use interruption::{InterruptHandle, InterruptedAt, ScriptInterruption};

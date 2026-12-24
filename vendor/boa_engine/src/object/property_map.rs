@@ -51,6 +51,17 @@ pub enum IndexedProperties {
     SparseProperty(Box<FxHashMap<u32, PropertyDescriptor>>),
 }
 
+/// Iris patch: writes `value` from `start` to `end` (excluded). The elements
+/// beyond the length of `vec` are added; `start` must not be beyond it.
+fn fill_vec<T: Clone>(vec: &mut ThinVec<T>, start: usize, end: usize, value: T) {
+    let overwritten_end = end.min(vec.len());
+    vec[start..overwritten_end].fill(value.clone());
+    if end > vec.len() {
+        vec.reserve_exact(end - vec.len());
+        vec.resize(end, value);
+    }
+}
+
 impl Default for IndexedProperties {
     #[inline]
     fn default() -> Self {
@@ -407,6 +418,79 @@ impl IndexedProperties {
         }
     }
 
+    /// Iris patch: how many elements the dense storage holds, or `None` if the
+    /// storage is sparse.
+    pub(crate) fn dense_len(&self) -> Option<usize> {
+        match self {
+            Self::DenseI32(vec) => Some(vec.len()),
+            Self::DenseF64(vec) => Some(vec.len()),
+            Self::DenseElement(vec) => Some(vec.len()),
+            Self::SparseElement(_) | Self::SparseProperty(_) => None,
+        }
+    }
+
+    /// Iris patch: writes `value` in the elements from `start` to `end`
+    /// (excluded), adding those that are missing at the end.
+    ///
+    /// Returns `false`, and writes nothing, if the storage is sparse or if
+    /// there would be a hole before `start`.
+    pub(crate) fn fill_dense(&mut self, start: usize, end: usize, value: &JsValue) -> bool {
+        let Some(dense_len) = self.dense_len() else {
+            return false;
+        };
+        if start > dense_len {
+            return false;
+        }
+
+        if start == 0 && end >= dense_len {
+            self.forget_elements_unlike(value);
+        } else {
+            self.widen_for(value);
+        }
+
+        match (self, value.variant()) {
+            (Self::DenseI32(vec), JsVariant::Integer32(n)) => fill_vec(vec, start, end, n),
+            (Self::DenseF64(vec), JsVariant::Integer32(n)) => {
+                fill_vec(vec, start, end, f64::from(n));
+            }
+            (Self::DenseF64(vec), JsVariant::Float64(n)) => fill_vec(vec, start, end, n),
+            (Self::DenseElement(vec), _) => fill_vec(vec, start, end, value.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Replaces the elements, about to be all overwritten, with an empty
+    /// storage, if theirs is not the smallest that holds `value`.
+    fn forget_elements_unlike(&mut self, value: &JsValue) {
+        match (&*self, value.variant()) {
+            (Self::DenseI32(_), JsVariant::Integer32(_))
+            | (Self::DenseF64(_), JsVariant::Float64(_)) => {}
+            (_, JsVariant::Integer32(_)) => *self = Self::DenseI32(ThinVec::new()),
+            (_, JsVariant::Float64(_)) => *self = Self::DenseF64(ThinVec::new()),
+            (Self::DenseElement(_), _) => {}
+            _ => *self = Self::DenseElement(ThinVec::new()),
+        }
+    }
+
+    /// Changes the storage, if needed, into one that can also hold `value`.
+    fn widen_for(&mut self, value: &JsValue) {
+        match (&*self, value.variant()) {
+            (Self::DenseI32(_) | Self::DenseF64(_), JsVariant::Integer32(_))
+            | (Self::DenseF64(_), JsVariant::Float64(_)) => {}
+            (Self::DenseI32(vec), JsVariant::Float64(_)) => {
+                *self = Self::DenseF64(vec.iter().copied().map(f64::from).collect());
+            }
+            (Self::DenseI32(vec), _) => {
+                *self = Self::DenseElement(vec.iter().copied().map(JsValue::from).collect());
+            }
+            (Self::DenseF64(vec), _) => {
+                *self = Self::DenseElement(vec.iter().copied().map(JsValue::from).collect());
+            }
+            _ => {}
+        }
+    }
+
     /// Transform this array into a sparse array if it isn't so already.
     pub(crate) fn transform_to_sparse(&mut self) {
         match &*self {
@@ -715,6 +799,16 @@ impl PropertyMap {
     /// Overrides all the indexed properties, setting it to dense storage.
     pub(crate) fn override_indexed_properties(&mut self, properties: ThinVec<JsValue>) {
         self.indexed_properties = IndexedProperties::DenseElement(properties);
+    }
+
+    /// Iris patch: see [`IndexedProperties::dense_len`].
+    pub(crate) fn dense_len(&self) -> Option<usize> {
+        self.indexed_properties.dense_len()
+    }
+
+    /// Iris patch: see [`IndexedProperties::fill_dense`].
+    pub(crate) fn fill_dense(&mut self, start: usize, end: usize, value: &JsValue) -> bool {
+        self.indexed_properties.fill_dense(start, end, value)
     }
 
     pub(crate) fn get_dense_property(&self, index: u32) -> Option<JsValue> {

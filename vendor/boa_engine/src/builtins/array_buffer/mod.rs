@@ -27,6 +27,7 @@ use crate::{
     builtins::BuiltInObject,
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
+    heap_pressure::collect_and_retry,
     js_string,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
@@ -966,7 +967,9 @@ pub(crate) fn create_byte_data_block(
     })?;
 
     let mut data_block = AlignedVec::<u8>::new(64);
-    data_block.try_reserve_exact(alloc_size).map_err(|e| {
+    // Iris patch: the garbage must not take the place of the new block.
+    let reserved = collect_and_retry(|| data_block.try_reserve_exact(alloc_size));
+    reserved.map_err(|e| {
         let message = match e {
             aligned_vec::TryReserveError::CapacityOverflow => {
                 format!("capacity overflow for size {size} while allocating data block")

@@ -591,7 +591,9 @@ pub(crate) fn create_shared_byte_data_block(
     //        [[ByteIndex]]: i, [[ElementSize]]: 1, [[Payload]]: zero } to eventsRecord.[[EventList]].
     // 6. Return db.
     let mut buf = AlignedVec::<u8>::new(0);
-    buf.try_reserve_exact(size).map_err(|e| {
+    // Iris patch: the garbage must not take the place of the new block.
+    let reserved = crate::heap_pressure::collect_and_retry(|| buf.try_reserve_exact(size));
+    reserved.map_err(|e| {
         let message = match e {
             aligned_vec::TryReserveError::CapacityOverflow => {
                 format!("capacity overflow for size {size} while allocating data block")
